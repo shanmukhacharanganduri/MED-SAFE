@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MedSafe – Who's Using MedSafe?</title>
+    <link rel="stylesheet" href="styles.css" />
+    <link
+        rel="stylesheet"
+        href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css"
+    />
+    <link
+        href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&family=Playfair+Display:wght@400;500;700&display=swap"
+        rel="stylesheet"
+    />
+</head>
+<body class="profiles-page">
+    <nav id="navbar">
+        <div class="container nav-container">
+            <a href="index.html" class="logo">
+                <i class="fas fa-pills" aria-hidden="true"></i>
+                MedSafe
+            </a>
+
+            <div class="nav-actions profiles-nav-actions">
+                <div
+                    id="activeProfileIndicator"
+                    class="active-profile-indicator hidden"
+                    aria-live="polite"
+                ></div>
+                <button id="logoutBtn" type="button" class="btn btn-outline">
+                    Logout
+                </button>
+            </div>
+        </div>
+    </nav>
+
+    <main class="profiles-main">
+        <div class="container profiles-container">
+            <header class="profiles-header">
+                <div>
+                    <h1>Who's using MedSafe?</h1>
+                    <p id="profilesSubtitle" class="profiles-subtitle">
+                        Choose a family member profile to manage medications and check interactions.
+                    </p>
+                </div>
+                <div class="profiles-toolbar">
+                    <span id="profileCountBadge" class="profile-count-badge">0 / 8 profiles</span>
+                    <button
+                        id="manageProfilesBtn"
+                        type="button"
+                        class="btn btn-outline"
+                        aria-pressed="false"
+                    >
+                        <i class="fas fa-sliders-h" aria-hidden="true"></i>
+                        <span id="manageProfilesBtnText">Manage profiles</span>
+                    </button>
+                </div>
+            </header>
+
+            <div id="profilesLoading" class="profiles-state-box" role="status" aria-live="polite">
+                <i class="fas fa-spinner fa-spin" aria-hidden="true"></i>
+                <span>Loading family profiles...</span>
+            </div>
+
+            <div id="profilesError" class="profiles-error-box hidden" role="alert"></div>
+
+            <section aria-label="Family member profiles">
+                <div id="profilesGrid" class="profiles-grid hidden"></div>
+            </section>
+        </div>
+    </main>
+
+    <!-- Add / Edit Profile Modal -->
+    <div
+        id="profileModal"
+        class="profile-modal-backdrop hidden"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="profileModalTitle"
+    >
+        <div class="profile-modal-card">
+            <div class="profile-modal-header">
+                <h2 id="profileModalTitle">Add profile</h2>
+                <button
+                    id="closeProfileModalBtn"
+                    type="button"
+                    class="profile-modal-close"
+                    aria-label="Close profile form"
+                >
+                    <i class="fas fa-times" aria-hidden="true"></i>
+                </button>
+            </div>
+
+            <div id="profileFormError" class="profiles-error-box hidden" role="alert"></div>
+
+            <form id="profileForm" novalidate>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="profileName">Name <span aria-hidden="true">*</span></label>
+                        <input
+                            id="profileName"
+                            name="name"
+                            type="text"
+                            maxlength="40"
+                            required
+                            placeholder="e.g. Aarav"
+                        />
+                    </div>
+
+                    <div class="form-group">
+                        <label for="profileRelationship">Relationship</label>
+                        <select id="profileRelationship" name="relationship">
+                            <option value="Myself">Myself</option>
+                            <option value="Spouse">Spouse</option>
+                            <option value="Child">Child</option>
+                            <option value="Parent">Parent</option>
+                            <option value="Grandparent">Grandparent</option>
+                            <option value="Sibling">Sibling</option>
+                            <option value="Other">Other</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <span class="profile-field-label" id="avatarColorLabel">Avatar color</span>
+                    <div
+                        id="avatarColorPicker"
+                        class="avatar-color-picker"
+                        role="radiogroup"
+                        aria-labelledby="avatarColorLabel"
+                    ></div>
+                </div>
+
+                <div class="form-row profile-three-col">
+                    <div class="form-group">
+                        <label for="profileDob">Date of birth</label>
+                        <input id="profileDob" name="dateOfBirth" type="date" />
+                    </div>
+
+                    <div class="form-group">
+                        <label for="profileSex">Sex</label>
+                        <select id="profileSex" name="sex">
+                            <option value="">Prefer not to say</option>
+                            <option value="Female">Female</option>
+                            <option value="Male">Male</option>
+                            <option value="Intersex">Intersex</option>
+                            <option value="Other">Other</option>
+                        </select>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="profileWeight">Weight (kg)</label>
+                        <input
+                            id="profileWeight"
+                            name="weight"
+                            type="number"
+                            min="0.5"
+                            max="500"
+                            step="0.1"
+                            placeholder="e.g. 68"
+                        />
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label for="allergyInput">Allergies</label>
+                    <div class="tag-input-row">
+                        <input
+                            id="allergyInput"
+                            type="text"
+                            maxlength="60"
+                            placeholder="Type an allergy and press Enter or Add"
+                        />
+                        <button id="addAllergyBtn" type="button" class="btn btn-outline btn-sm">
+                            Add
+                        </button>
+                    </div>
+                    <div id="allergyTags" class="tag-chip-list" aria-live="polite"></div>
+                </div>
+
+                <div class="form-group">
+                    <label for="conditionInput">Conditions</label>
+                    <div class="tag-input-row">
+                        <input
+                            id="conditionInput"
+                            type="text"
+                            maxlength="60"
+                            placeholder="Type a condition and press Enter or Add"
+                        />
+                        <button id="addConditionBtn" type="button" class="btn btn-outline btn-sm">
+                            Add
+                        </button>
+                    </div>
+                    <div id="conditionTags" class="tag-chip-list" aria-live="polite"></div>
+                </div>
+
+                <div class="form-group">
+                    <label for="profileNotes">Notes</label>
+                    <textarea
+                        id="profileNotes"
+                        name="notes"
+                        rows="3"
+                        maxlength="500"
+                        placeholder="Optional reminders or notes for doctor visits (max 500 chars)"
+                    ></textarea>
+                    <div class="profile-char-count">
+                        <span id="notesCharCount">0</span> / 500
+                    </div>
+                </div>
+
+                <div class="profile-modal-actions">
+                    <button id="cancelProfileModalBtn" type="button" class="btn btn-outline">
+                        Cancel
+                    </button>
+                    <button id="saveProfileBtn" type="submit" class="btn btn-primary">
+                        Save profile
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Delete Confirmation Modal -->
+    <div
+        id="deleteProfileModal"
+        class="profile-modal-backdrop hidden"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="deleteModalTitle"
+    >
+        <div class="profile-modal-card profile-delete-card">
+            <h2 id="deleteModalTitle">Delete profile?</h2>
+            <p id="deleteConfirmText" class="profile-delete-message"></p>
+            <div id="deleteProfileError" class="profiles-error-box hidden" role="alert"></div>
+            <div class="profile-modal-actions">
+                <button id="cancelDeleteBtn" type="button" class="btn btn-outline">
+                    Cancel
+                </button>
+                <button id="confirmDeleteBtn" type="button" class="btn btn-danger">
+                    Delete permanently
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script type="module" src="profiles.js"></script>
+</body>
+</html>

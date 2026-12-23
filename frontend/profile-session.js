@@ -1,0 +1,78 @@
+const ACTIVE_PROFILE_KEY = "medsafe_active_profile";
+
+export function getActiveProfile() {
+  try {
+    const raw = window.sessionStorage.getItem(ACTIVE_PROFILE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      typeof parsed.id === "string" &&
+      parsed.id.trim().length > 0 &&
+      typeof parsed.name === "string" &&
+      parsed.name.trim().length > 0
+    ) {
+      return { id: parsed.id, name: parsed.name };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function setActiveProfile(profile) {
+  if (!profile || typeof profile.id !== "string" || typeof profile.name !== "string") {
+    return;
+  }
+  const payload = {
+    id: profile.id.trim(),
+    name: profile.name.trim(),
+  };
+  if (!payload.id || !payload.name) return;
+  try {
+    window.sessionStorage.setItem(ACTIVE_PROFILE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage errors in restricted browsing modes
+  }
+}
+
+export function clearActiveProfile() {
+  try {
+    window.sessionStorage.removeItem(ACTIVE_PROFILE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function renderActiveProfileIndicator(options = {}) {
+  const { requireProfile = false, redirectTo = "/profiles.html" } = options;
+  const active = getActiveProfile();
+
+  if (!active && requireProfile) {
+    window.location.replace(redirectTo);
+    return null;
+  }
+
+  const container = document.getElementById("activeProfileIndicator");
+  if (!container) return active;
+
+  container.textContent = "";
+
+  if (!active) {
+    container.classList.add("hidden");
+    return null;
+  }
+
+  const labelSpan = document.createElement("span");
+  labelSpan.className = "active-profile-label";
+  labelSpan.textContent = `Viewing: ${active.name}`;
+
+  const switchLink = document.createElement("a");
+  switchLink.href = "/profiles.html";
+  switchLink.className = "active-profile-switch";
+  switchLink.textContent = "Switch profile";
+
+  container.append(labelSpan, switchLink);
+  container.classList.remove("hidden");
+  return active;
+}

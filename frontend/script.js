@@ -2,8 +2,10 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import {
     getAuth,
+    getRedirectResult,
     GoogleAuthProvider,
     signInWithPopup,
+    signInWithRedirect,
     signOut
 } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 import {
@@ -23,21 +25,48 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const provider = new GoogleAuthProvider();
+provider.setCustomParameters({ prompt: "select_account" });
 
 /* ------------ BACKEND API (HF SPACE) ------------ */
 const API_URL = "https://indrasr-medsafe.hf.space/predict";
 
 /* ------------ LOGIN PAGE ------------ */
 const googleBtn = document.getElementById("googleLoginBtn");
+const loginStatus = document.getElementById("loginStatus");
 
 if (googleBtn) {
+    getRedirectResult(auth)
+        .then((result) => {
+            if (result && result.user) {
+                clearActiveProfile();
+                window.location.href = "/profiles.html";
+            }
+        })
+        .catch((error) => {
+            console.error(error);
+            if (loginStatus) {
+                loginStatus.textContent = `Google Login Failed (${error.code || "error"}). Try opening in Chrome/Safari.`;
+            }
+        });
+
     googleBtn.addEventListener("click", async () => {
+        clearActiveProfile();
+        if (loginStatus) loginStatus.textContent = "";
         try {
             await signInWithPopup(auth, provider);
             window.location.href = "/profiles.html";
         } catch (error) {
             console.error(error);
-            alert("Google Login Failed. Try Again.");
+            if (
+                error?.code === "auth/popup-blocked" ||
+                error?.code === "auth/operation-not-supported-in-this-environment"
+            ) {
+                await signInWithRedirect(auth, provider);
+                return;
+            }
+            const msg = `Google Login Failed (${error?.code || "unknown error"}).`;
+            if (loginStatus) loginStatus.textContent = msg;
+            alert(msg);
         }
     });
 }

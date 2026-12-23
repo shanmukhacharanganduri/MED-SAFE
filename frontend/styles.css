@@ -1900,3 +1900,14 @@ nav.scrolled {
         width: auto;
     }
 }
+
+
+.med-item-added {
+    gap: 12px;
+}
+
+.med-item-added .btn {
+    width: auto;
+    flex: 0 0 auto;
+    white-space: nowrap;
+}

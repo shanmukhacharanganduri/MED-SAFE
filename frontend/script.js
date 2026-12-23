@@ -194,6 +194,16 @@ const DEMO_PAIR_RULES = {
         interaction_level: "Low / Monitor",
         summary: "Different mechanisms; sometimes alternated when advised by a doctor, though total doses and stomach/liver limits must be respected.",
         source: "Demo reference note"
+    },
+    "metformin|warfarin": {
+        interaction_level: "Low / Monitor",
+        summary: "No direct major interaction between metformin and warfarin; keep INR and routine blood tests monitored as directed by your doctor.",
+        source: "Demo reference note"
+    },
+    "lisinopril|warfarin": {
+        interaction_level: "Low / No Expected Interaction",
+        summary: "No direct interaction expected between lisinopril and warfarin; monitor blood pressure and INR per your care plan.",
+        source: "Demo reference note"
     }
 };
 
@@ -400,7 +410,6 @@ if (checkBtn) {
                     }
 
                 } catch (error) {
-                    console.error(error);
                     if (demoActive) {
                         showDemoResult(d1, d2, {
                             interaction_level: "Demo Comparison (Custom Pair)",
@@ -408,6 +417,7 @@ if (checkBtn) {
                             source: "Demo fallback"
                         });
                     } else {
+                        console.error(error);
                         showError("API request failed.");
                     }
                 }

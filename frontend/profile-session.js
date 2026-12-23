@@ -1,6 +1,25 @@
 const ACTIVE_PROFILE_KEY = "medsafe_active_profile";
 const DEMO_SESSION_KEY = "medsafe_demo_session";
 const DEMO_PROFILES_KEY = "medsafe_demo_profiles";
+const DEMO_MEDS_KEY = "medsafe_demo_meds";
+
+const DEFAULT_DEMO_MEDICATIONS = {
+  "demo-aarav": [
+    { name: "Cetirizine", dosage: "10mg", freq: "once daily" },
+    { name: "Ibuprofen", dosage: "400mg", freq: "as needed" },
+    { name: "Multivitamin", dosage: "1 tablet", freq: "once daily" },
+  ],
+  "demo-meera": [
+    { name: "Metformin", dosage: "500mg", freq: "twice daily" },
+    { name: "Lisinopril", dosage: "10mg", freq: "once daily" },
+    { name: "Aspirin", dosage: "75mg", freq: "once daily" },
+    { name: "Ibuprofen", dosage: "400mg", freq: "as needed" },
+  ],
+  "demo-rohan": [
+    { name: "Albuterol Inhaler", dosage: "2 puffs", freq: "as needed" },
+    { name: "Montelukast", dosage: "5mg", freq: "once daily" },
+  ],
+};
 
 const DEFAULT_DEMO_PROFILES = [
   {
@@ -57,6 +76,10 @@ export function startDemoSession() {
       DEMO_PROFILES_KEY,
       JSON.stringify(DEFAULT_DEMO_PROFILES)
     );
+    window.sessionStorage.setItem(
+      DEMO_MEDS_KEY,
+      JSON.stringify(DEFAULT_DEMO_MEDICATIONS)
+    );
   } catch {
     // Ignore storage errors in restricted browsing modes
   }
@@ -66,6 +89,38 @@ export function clearDemoSession() {
   try {
     window.sessionStorage.removeItem(DEMO_SESSION_KEY);
     window.sessionStorage.removeItem(DEMO_PROFILES_KEY);
+    window.sessionStorage.removeItem(DEMO_MEDS_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getDemoMedications(profileId) {
+  if (!profileId) return [];
+  try {
+    const raw = window.sessionStorage.getItem(DEMO_MEDS_KEY);
+    const map = raw ? JSON.parse(raw) : DEFAULT_DEMO_MEDICATIONS;
+    if (map && Array.isArray(map[profileId])) {
+      return map[profileId];
+    }
+    if (DEFAULT_DEMO_MEDICATIONS[profileId]) {
+      return [...DEFAULT_DEMO_MEDICATIONS[profileId]];
+    }
+    return [];
+  } catch {
+    return DEFAULT_DEMO_MEDICATIONS[profileId]
+      ? [...DEFAULT_DEMO_MEDICATIONS[profileId]]
+      : [];
+  }
+}
+
+export function saveDemoMedications(profileId, meds) {
+  if (!profileId || !Array.isArray(meds)) return;
+  try {
+    const raw = window.sessionStorage.getItem(DEMO_MEDS_KEY);
+    const map = raw ? JSON.parse(raw) : { ...DEFAULT_DEMO_MEDICATIONS };
+    map[profileId] = meds;
+    window.sessionStorage.setItem(DEMO_MEDS_KEY, JSON.stringify(map));
   } catch {
     // Ignore storage errors
   }

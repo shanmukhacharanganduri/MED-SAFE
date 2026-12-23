@@ -1878,3 +1878,25 @@ nav.scrolled {
     font-weight: 700;
     text-transform: uppercase;
 }
+
+
+.demo-quick-meds {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.demo-quick-label {
+    font-size: 0.88rem;
+    font-weight: 600;
+    color: #475569;
+    margin-right: 4px;
+}
+
+@media (max-width: 768px) {
+    .demo-quick-meds .btn {
+        width: auto;
+    }
+}

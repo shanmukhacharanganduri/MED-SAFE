@@ -79,12 +79,40 @@
     <div class="med-wrapper">
 
         <div class="med-box">
+            <div id="demoMedBanner" class="demo-mode-banner hidden" role="status" aria-live="polite">
+                <div>
+                    <strong>Demo Mode</strong> — Sample medicines are preloaded for this profile. Add, remove, or click <strong>Check Interactions</strong> to compare pairs.
+                </div>
+                <a href="profiles.html" class="active-profile-switch">Switch profile</a>
+            </div>
             <h1 class="med-title">Medication Interaction Checker</h1>
-            <p class="med-sub">Add your medicines below & run AI analysis</p>
+            <p class="med-sub">Add your medicines below &amp; compare pairs</p>
 
             <div class="form-group">
-                <label>Medication Name</label>
-                <input type="text" id="medName" placeholder="e.g. Paracetamol"/>
+                <label for="medName">Medication Name</label>
+                <input type="text" id="medName" list="demoMedSuggestions" placeholder="e.g. Paracetamol"/>
+                <datalist id="demoMedSuggestions">
+                    <option value="Aspirin"></option>
+                    <option value="Atorvastatin"></option>
+                    <option value="Cetirizine"></option>
+                    <option value="Clopidogrel"></option>
+                    <option value="Ibuprofen"></option>
+                    <option value="Lisinopril"></option>
+                    <option value="Metformin"></option>
+                    <option value="Montelukast"></option>
+                    <option value="Omeprazole"></option>
+                    <option value="Paracetamol"></option>
+                    <option value="Warfarin"></option>
+                </datalist>
+            </div>
+
+            <div id="demoQuickAdd" class="demo-quick-meds hidden">
+                <span class="demo-quick-label">Quick add for comparison:</span>
+                <button type="button" class="btn btn-outline btn-sm" data-quick-med="Warfarin" data-quick-dosage="5mg" data-quick-freq="once daily">+ Warfarin</button>
+                <button type="button" class="btn btn-outline btn-sm" data-quick-med="Ibuprofen" data-quick-dosage="400mg" data-quick-freq="as needed">+ Ibuprofen</button>
+                <button type="button" class="btn btn-outline btn-sm" data-quick-med="Aspirin" data-quick-dosage="75mg" data-quick-freq="once daily">+ Aspirin</button>
+                <button type="button" class="btn btn-outline btn-sm" data-quick-med="Omeprazole" data-quick-dosage="20mg" data-quick-freq="once daily">+ Omeprazole</button>
+                <button type="button" class="btn btn-outline btn-sm" data-quick-med="Clopidogrel" data-quick-dosage="75mg" data-quick-freq="once daily">+ Clopidogrel</button>
             </div>
 
             <div class="form-row">

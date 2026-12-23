@@ -1761,7 +1761,14 @@ nav.scrolled {
 }
 
 .tag-input-row input {
-    flex: 1;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.tag-input-row .btn {
+    width: auto;
+    flex: 0 0 auto;
+    white-space: nowrap;
 }
 
 .tag-chip-list {

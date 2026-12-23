@@ -195,7 +195,14 @@ function bindTagWidget(inputEl, addBtnEl, getList, setList, containerEl) {
   inputEl.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
       event.preventDefault();
+      event.stopPropagation();
       handleAdd();
+    }
+  });
+  inputEl.addEventListener("keypress", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
     }
   });
 
@@ -518,6 +525,16 @@ function validateAndBuildPayload() {
 profileForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (!currentUser) return;
+
+  if (document.activeElement === allergyInput) {
+    addAllergyBtn.click();
+    return;
+  }
+  if (document.activeElement === conditionInput) {
+    addConditionBtn.click();
+    return;
+  }
+
   clearFormError();
 
   if (!editingProfileId && profiles.length >= MAX_PROFILES) {

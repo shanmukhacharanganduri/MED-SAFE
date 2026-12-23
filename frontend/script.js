@@ -12,12 +12,12 @@ import {
 } from "./profile-session.js";
 
 const firebaseConfig = {
-    apiKey: "AIzaSyCPLIhWeGDQQFm_ZxUdc7vgvAGGzypKrBI",
-    authDomain: "ddips-666aa.firebaseapp.com",
-    projectId: "ddips-666aa",
-    storageBucket: "ddips-666aa.appspot.com",
-    messagingSenderId: "319066136832",
-    appId: "1:319066136832:web:1cd31c246b17ef432813e5",
+    apiKey: "AIzaSyCs7rkU1Iq-KZQiPvnbaggwdpE3yBf2syE",
+    authDomain: "medsafe-a2649.firebaseapp.com",
+    projectId: "medsafe-a2649",
+    storageBucket: "medsafe-a2649.firebasestorage.app",
+    messagingSenderId: "531601779966",
+    appId: "1:531601779966:web:62751319fc3db58dc589af",
 };
 
 const app = initializeApp(firebaseConfig);

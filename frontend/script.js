@@ -6,6 +6,10 @@ import {
     signInWithPopup,
     signOut
 } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+import {
+    clearActiveProfile,
+    renderActiveProfileIndicator
+} from "./profile-session.js";
 
 const firebaseConfig = {
     apiKey: "AIzaSyCPLIhWeGDQQFm_ZxUdc7vgvAGGzypKrBI",
@@ -30,7 +34,7 @@ if (googleBtn) {
     googleBtn.addEventListener("click", async () => {
         try {
             await signInWithPopup(auth, provider);
-            window.location.href = "/medication.html";   // FIXED FOR VERCEL
+            window.location.href = "/profiles.html";
         } catch (error) {
             console.error(error);
             alert("Google Login Failed. Try Again.");
@@ -44,6 +48,7 @@ const logoutBtn = document.getElementById("logoutBtn");
 if (logoutBtn) {
     logoutBtn.addEventListener("click", async () => {
         try {
+            clearActiveProfile();
             await signOut(auth);
             window.location.href = "/index.html";   // FIXED FOR VERCEL
         } catch (error) {
@@ -194,3 +199,9 @@ if (clearBtn) {
         resultsBox.classList.add("hidden");
     });
 }
+
+/* ------------ ACTIVE PROFILE INDICATOR ------------ */
+const requiresProfile = document.body?.dataset.requiresProfile === "true";
+renderActiveProfileIndicator({ requireProfile: requiresProfile });
+
+export { app, auth };

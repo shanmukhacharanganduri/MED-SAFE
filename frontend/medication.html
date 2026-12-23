@@ -62,13 +62,16 @@
     </style>
 </head>
 
-<body>
+<body data-requires-profile="true">
 
     <!-- NAVBAR -->
     <nav id="navbar">
         <div class="container nav-container">
             <a href="index.html" class="logo"><i class="fas fa-pills"></i> MedSafe</a>
-            <button id="logoutBtn" class="btn btn-outline">Logout</button>
+            <div class="nav-actions profiles-nav-actions">
+                <div id="activeProfileIndicator" class="active-profile-indicator hidden" aria-live="polite"></div>
+                <button id="logoutBtn" class="btn btn-outline">Logout</button>
+            </div>
         </div>
     </nav>
 

@@ -10,7 +10,10 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 import {
     clearActiveProfile,
-    renderActiveProfileIndicator
+    clearDemoSession,
+    isDemoSession,
+    renderActiveProfileIndicator,
+    startDemoSession
 } from "./profile-session.js";
 
 const firebaseConfig = {
@@ -30,6 +33,24 @@ provider.setCustomParameters({ prompt: "select_account" });
 /* ------------ BACKEND API (HF SPACE) ------------ */
 const API_URL = "https://indrasr-medsafe.hf.space/predict";
 
+/* ------------ DEMO BUTTONS ------------ */
+const watchDemoBtn = document.getElementById("watchDemoBtn");
+if (watchDemoBtn) {
+    watchDemoBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        startDemoSession();
+        window.location.href = "/profiles.html";
+    });
+}
+
+const demoLoginBtn = document.getElementById("demoLoginBtn");
+if (demoLoginBtn) {
+    demoLoginBtn.addEventListener("click", () => {
+        startDemoSession();
+        window.location.href = "/profiles.html";
+    });
+}
+
 /* ------------ LOGIN PAGE ------------ */
 const googleBtn = document.getElementById("googleLoginBtn");
 const loginStatus = document.getElementById("loginStatus");
@@ -38,6 +59,7 @@ if (googleBtn) {
     getRedirectResult(auth)
         .then((result) => {
             if (result && result.user) {
+                clearDemoSession();
                 clearActiveProfile();
                 window.location.href = "/profiles.html";
             }
@@ -50,6 +72,7 @@ if (googleBtn) {
         });
 
     googleBtn.addEventListener("click", async () => {
+        clearDemoSession();
         clearActiveProfile();
         if (loginStatus) loginStatus.textContent = "";
         try {
@@ -75,10 +98,16 @@ if (googleBtn) {
 const logoutBtn = document.getElementById("logoutBtn");
 
 if (logoutBtn) {
+    if (isDemoSession()) {
+        logoutBtn.textContent = "Exit Demo";
+    }
     logoutBtn.addEventListener("click", async () => {
         try {
             clearActiveProfile();
-            await signOut(auth);
+            clearDemoSession();
+            if (auth.currentUser) {
+                await signOut(auth);
+            }
             window.location.href = "/index.html";   // FIXED FOR VERCEL
         } catch (error) {
             console.error(error);

@@ -14,9 +14,14 @@ import {
 import { app, auth } from "./script.js";
 import {
   clearActiveProfile,
+  clearDemoSession,
   getActiveProfile,
+  getDemoProfiles,
+  isDemoSession,
   renderActiveProfileIndicator,
+  saveDemoProfiles,
   setActiveProfile,
+  startDemoSession,
 } from "./profile-session.js";
 
 const db = getFirestore(app);
@@ -44,6 +49,7 @@ const AVATAR_COLORS = [
 const KNOWN_PROFILE_SUBCOLLECTIONS = ["medications", "interactions", "logs", "history"];
 
 let currentUser = null;
+let isDemoMode = false;
 let profiles = [];
 let manageMode = false;
 let editingProfileId = null;
@@ -54,6 +60,8 @@ let conditionsList = [];
 let lastFocusedElement = null;
 
 const loadingEl = document.getElementById("profilesLoading");
+const demoBannerEl = document.getElementById("demoModeBanner");
+const logoutBtnEl = document.getElementById("logoutBtn");
 const errorEl = document.getElementById("profilesError");
 const gridEl = document.getElementById("profilesGrid");
 const countBadgeEl = document.getElementById("profileCountBadge");
@@ -417,14 +425,18 @@ async function loadProfiles(uid) {
   clearPageError();
 
   try {
-    const profilesRef = collection(db, "users", uid, "profiles");
-    const q = query(profilesRef, orderBy("createdAt", "asc"));
-    const snapshot = await getDocs(q);
+    if (isDemoMode) {
+      profiles = getDemoProfiles();
+    } else {
+      const profilesRef = collection(db, "users", uid, "profiles");
+      const q = query(profilesRef, orderBy("createdAt", "asc"));
+      const snapshot = await getDocs(q);
 
-    profiles = snapshot.docs.map((docSnap) => ({
-      id: docSnap.id,
-      ...docSnap.data(),
-    }));
+      profiles = snapshot.docs.map((docSnap) => ({
+        id: docSnap.id,
+        ...docSnap.data(),
+      }));
+    }
 
     // Sync active profile session name if renamed or remove if deleted
     const active = getActiveProfile();
@@ -530,7 +542,7 @@ function validateAndBuildPayload() {
 
 profileForm.addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (!currentUser) return;
+  if (!currentUser && !isDemoMode) return;
 
   if (document.activeElement === allergyInput) {
     addAllergyBtn.click();
@@ -565,7 +577,23 @@ profileForm.addEventListener("submit", async (event) => {
   saveProfileBtn.textContent = "Saving...";
 
   try {
-    if (editingProfileId) {
+    if (isDemoMode) {
+      const current = getDemoProfiles();
+      if (editingProfileId) {
+        const updated = current.map((p) =>
+          p.id === editingProfileId ? { ...p, ...payload, id: editingProfileId } : p
+        );
+        saveDemoProfiles(updated);
+
+        const active = getActiveProfile();
+        if (active && active.id === editingProfileId) {
+          setActiveProfile({ id: editingProfileId, name: payload.name });
+        }
+      } else {
+        const newId = `demo-${Date.now()}`;
+        saveDemoProfiles([...current, { ...payload, id: newId }]);
+      }
+    } else if (editingProfileId) {
       const profileRef = doc(db, "users", currentUser.uid, "profiles", editingProfileId);
       await updateDoc(profileRef, payload);
 
@@ -582,7 +610,7 @@ profileForm.addEventListener("submit", async (event) => {
     }
 
     closeProfileModal();
-    await loadProfiles(currentUser.uid);
+    await loadProfiles(currentUser ? currentUser.uid : null);
   } catch (err) {
     console.error("Failed to save profile:", err);
     const code = err && err.code ? ` (${err.code})` : "";
@@ -604,21 +632,26 @@ async function deleteKnownSubcollections(uid, profileId) {
 }
 
 confirmDeleteBtn.addEventListener("click", async () => {
-  if (!currentUser || !deletingProfile) return;
+  if ((!currentUser && !isDemoMode) || !deletingProfile) return;
   confirmDeleteBtn.disabled = true;
   confirmDeleteBtn.textContent = "Deleting...";
   deleteProfileError.classList.add("hidden");
 
   try {
-    await deleteKnownSubcollections(currentUser.uid, deletingProfile.id);
-    const profileRef = doc(
-      db,
-      "users",
-      currentUser.uid,
-      "profiles",
-      deletingProfile.id
-    );
-    await deleteDoc(profileRef);
+    if (isDemoMode) {
+      const remaining = getDemoProfiles().filter((p) => p.id !== deletingProfile.id);
+      saveDemoProfiles(remaining);
+    } else {
+      await deleteKnownSubcollections(currentUser.uid, deletingProfile.id);
+      const profileRef = doc(
+        db,
+        "users",
+        currentUser.uid,
+        "profiles",
+        deletingProfile.id
+      );
+      await deleteDoc(profileRef);
+    }
 
     const active = getActiveProfile();
     if (active && active.id === deletingProfile.id) {
@@ -626,7 +659,7 @@ confirmDeleteBtn.addEventListener("click", async () => {
     }
 
     closeDeleteModal();
-    await loadProfiles(currentUser.uid);
+    await loadProfiles(currentUser ? currentUser.uid : null);
   } catch (err) {
     console.error("Failed to delete profile:", err);
     deleteProfileError.textContent =
@@ -682,12 +715,32 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
+const urlParams = new URLSearchParams(window.location.search);
+if (urlParams.get("demo") === "1") {
+  startDemoSession();
+  window.history.replaceState({}, "", "/profiles.html");
+}
+
 onAuthStateChanged(auth, (user) => {
-  if (!user) {
-    clearActiveProfile();
-    window.location.replace("/login.html");
+  if (user) {
+    clearDemoSession();
+    isDemoMode = false;
+    currentUser = user;
+    if (demoBannerEl) demoBannerEl.classList.add("hidden");
+    if (logoutBtnEl) logoutBtnEl.textContent = "Logout";
+    loadProfiles(user.uid);
     return;
   }
-  currentUser = user;
-  loadProfiles(user.uid);
+
+  if (isDemoSession()) {
+    isDemoMode = true;
+    currentUser = null;
+    if (demoBannerEl) demoBannerEl.classList.remove("hidden");
+    if (logoutBtnEl) logoutBtnEl.textContent = "Exit Demo";
+    loadProfiles(null);
+    return;
+  }
+
+  clearActiveProfile();
+  window.location.replace("/login.html");
 });

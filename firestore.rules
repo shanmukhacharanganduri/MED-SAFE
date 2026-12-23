@@ -1,0 +1,60 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedInUser(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    function isStringList(val) {
+      return val is list
+        && val.size() <= 50
+        && (val.size() == 0 || val[0] is string)
+        && (val.size() <= 1 || val[1] is string)
+        && (val.size() <= 2 || val[2] is string)
+        && (val.size() <= 3 || val[3] is string)
+        && (val.size() <= 4 || val[4] is string)
+        && (val.size() <= 5 || val[5] is string)
+        && (val.size() <= 6 || val[6] is string)
+        && (val.size() <= 7 || val[7] is string)
+        && (val.size() <= 8 || val[8] is string)
+        && (val.size() <= 9 || val[9] is string);
+    }
+
+    function isValidProfile(data) {
+      return data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 40
+        && data.allergies is list
+        && isStringList(data.allergies)
+        && data.conditions is list
+        && isStringList(data.conditions)
+        && (!('weight' in data)
+          || data.weight == null
+          || (data.weight is number && data.weight > 0 && data.weight <= 500))
+        && (!('notes' in data)
+          || (data.notes is string && data.notes.size() <= 500));
+    }
+
+    match /users/{uid} {
+      allow read, write: if isSignedInUser(uid);
+
+      match /profiles/{profileId} {
+        allow read, delete: if isSignedInUser(uid);
+        allow create, update: if isSignedInUser(uid) && isValidProfile(request.resource.data);
+
+        match /{subcollection=**} {
+          allow read, write: if isSignedInUser(uid);
+        }
+      }
+
+      match /{otherCollection}/{docId=**} {
+        allow read, write: if isSignedInUser(uid) && otherCollection != 'profiles';
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

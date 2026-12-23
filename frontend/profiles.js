@@ -722,22 +722,21 @@ if (urlParams.get("demo") === "1") {
 }
 
 onAuthStateChanged(auth, (user) => {
-  if (user) {
-    clearDemoSession();
-    isDemoMode = false;
-    currentUser = user;
-    if (demoBannerEl) demoBannerEl.classList.add("hidden");
-    if (logoutBtnEl) logoutBtnEl.textContent = "Logout";
-    loadProfiles(user.uid);
-    return;
-  }
-
   if (isDemoSession()) {
     isDemoMode = true;
     currentUser = null;
     if (demoBannerEl) demoBannerEl.classList.remove("hidden");
     if (logoutBtnEl) logoutBtnEl.textContent = "Exit Demo";
     loadProfiles(null);
+    return;
+  }
+
+  if (user) {
+    isDemoMode = false;
+    currentUser = user;
+    if (demoBannerEl) demoBannerEl.classList.add("hidden");
+    if (logoutBtnEl) logoutBtnEl.textContent = "Logout";
+    loadProfiles(user.uid);
     return;
   }
 

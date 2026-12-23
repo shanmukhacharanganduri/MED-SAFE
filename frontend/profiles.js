@@ -57,6 +57,7 @@ const loadingEl = document.getElementById("profilesLoading");
 const errorEl = document.getElementById("profilesError");
 const gridEl = document.getElementById("profilesGrid");
 const countBadgeEl = document.getElementById("profileCountBadge");
+const topAddBtn = document.getElementById("topAddProfileBtn");
 const manageBtn = document.getElementById("manageProfilesBtn");
 const manageBtnText = document.getElementById("manageProfilesBtnText");
 
@@ -104,6 +105,7 @@ function clearPageError() {
 function showFormError(message) {
   profileFormError.textContent = message;
   profileFormError.classList.remove("hidden");
+  profileFormError.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
 function clearFormError() {
@@ -297,6 +299,9 @@ function closeDeleteModal() {
 
 function renderProfiles() {
   countBadgeEl.textContent = `${profiles.length} / ${MAX_PROFILES} profiles`;
+  if (topAddBtn) {
+    topAddBtn.disabled = profiles.length >= MAX_PROFILES;
+  }
   gridEl.textContent = "";
 
   profiles.forEach((profile) => {
@@ -444,7 +449,8 @@ async function loadProfiles(uid) {
     console.error("Failed to load profiles:", err);
     loadingEl.classList.add("hidden");
     gridEl.classList.remove("hidden");
-    showPageError("Could not load profiles. Please refresh or try again.");
+    const code = err && err.code ? ` (${err.code})` : "";
+    showPageError(`Could not load profiles${code}. Please refresh or try again.`);
   }
 }
 
@@ -537,6 +543,16 @@ profileForm.addEventListener("submit", async (event) => {
 
   clearFormError();
 
+  // Flush any tag text the user typed without pressing Enter/Add before saving
+  if (allergyInput.value.trim()) {
+    addAllergyBtn.click();
+    if (!profileFormError.classList.contains("hidden")) return;
+  }
+  if (conditionInput.value.trim()) {
+    addConditionBtn.click();
+    if (!profileFormError.classList.contains("hidden")) return;
+  }
+
   if (!editingProfileId && profiles.length >= MAX_PROFILES) {
     showFormError(`You can store at most ${MAX_PROFILES} profiles per account.`);
     return;
@@ -569,7 +585,8 @@ profileForm.addEventListener("submit", async (event) => {
     await loadProfiles(currentUser.uid);
   } catch (err) {
     console.error("Failed to save profile:", err);
-    showFormError("Could not save profile. Check your connection and try again.");
+    const code = err && err.code ? ` (${err.code})` : "";
+    showFormError(`Could not save profile${code}. Check your connection and try again.`);
   } finally {
     saveProfileBtn.disabled = false;
     saveProfileBtn.textContent = "Save profile";
@@ -620,6 +637,14 @@ confirmDeleteBtn.addEventListener("click", async () => {
     confirmDeleteBtn.textContent = "Delete permanently";
   }
 });
+
+if (topAddBtn) {
+  topAddBtn.addEventListener("click", () => {
+    openProfileModal("add", null, {
+      defaultRelationship: profiles.length === 0 ? "Myself" : "Other",
+    });
+  });
+}
 
 manageBtn.addEventListener("click", () => {
   manageMode = !manageMode;

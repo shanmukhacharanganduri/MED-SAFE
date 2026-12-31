@@ -2,23 +2,35 @@
 sources:
   CDSCO:
     files: ["cdsco*.csv", "cdsco*.xlsx"]
-    confidence: unverified
+    confidence: official
     columns: &products
       brand: Brand
       composition: Composition
       strength: Strength
       form: Form
   NPPA:
-    files: ["nppa*.csv", "nppa*.xlsx"]
-    confidence: unverified
+    files: ["nppa-source*.csv", "nppa-source*.xlsx"]
+    confidence: official
     columns: *products
+  NPPA revised MRP notice:
+    files: ["nppa-reviewed-layout.csv"]
+    confidence: official
+    columns:
+      brand: Brand
+      composition: Composition
+      strength: Strength
+      form: Form
+      manufacturer: Manufacturer
+      pack: Pack
+      source_file: Source file
   NLEM 2022:
     files: ["nlem*.csv", "nlem*.xlsx"]
-    confidence: unverified
+    confidence: official
+    component_markers: true
     columns:
       composition: Ingredient
       strength: Strength
-      form: Form
+      source_file: Source file
   Jan Aushadhi:
     files: ["janaushadhi*.csv", "janaushadhi*.xlsx"]
     confidence: unverified
@@ -31,3 +43,20 @@ sources:
     confidence: unverified
     columns:
       composition: Ingredient
+      atc_code: ATC
+  A-Z Medicines dataset:
+    files: ["A_Z_medicines_dataset_of_India.csv"]
+    confidence: unverified
+    columns:
+      brand: name
+      composition: [short_composition1, short_composition2]
+      manufacturer: manufacturer_name
+      pack: pack_size_label
+  Pharmacist reviewed:
+    files: ["pharmacist-reviewed*.csv", "pharmacist-reviewed*.xlsx"]
+    confidence: verified
+    columns:
+      brand: Brand
+      composition: Composition
+      verified_by: Verified by
+      verified_on: Verified on

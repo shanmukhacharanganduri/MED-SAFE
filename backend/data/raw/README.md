@@ -1,19 +1,33 @@
 # Raw India drug data
 
-Place the original CSV or XLSX exports here. See [candidate sources](../../../docs/india-data-sources.md) and document the license and redistribution permission before shipping imported rows. The raw directory and its generated `rejects.csv` are excluded from Git and Vercel. Keep the reviewed `backend/data/drugs.json` in Git.
+Put original source exports and reviewed extracts in this directory. Git tracks only this README. The generated `backend/data/drugs.sqlite`, raw inputs, extracts, rejects, and local preview are excluded from Git. Vercel excludes the entire raw folder.
 
-1. In `backend/data/mapping.yaml`, match each file to exactly one source using `files`. Set `columns` to the actual headers, removing optional columns that the file does not have. Only `composition` is required. An ingredient-only export should omit `brand`.
-2. For XLSX, set `sheet` if the data is outside the first worksheet. Set `header_row` if the headings are below row 1. A composition uses `+` by default. Set `separator` only if the source explicitly uses another delimiter for active ingredients. Provide a source's spelling variants as a pipe-separated `aliases` column for a brand or a single ingredient.
-3. Set a source's `confidence` to `official` or `verified` only after validating its rows and permission to redistribute them. Use separate source entries when confidence differs between files. The provided mappings are templates and default to `unverified`.
+## Build the local catalog
 
 From the repository root:
 
 ```sh
 python -m pip install -r scripts/requirements.txt
+python -m scripts.prepare_india_sources
 python -m scripts.import_drugs
-python -m scripts.coverage_report --names backend/data/raw/coverage-names.txt
+python -m scripts.coverage_report
 ```
 
-Review `rejects.csv` and correct ambiguous data using the original source. Put any coverage names in a text file, one name per line, outside the mapped spreadsheet exports. The report can also read a CSV with a `name` header via `--names`.
+The optional preparation step reads the supplied A-Z ZIP, NPPA revised MRP PDF, and NLEM 2022 gazette PDF already in this folder. It writes CSV files with the PDF filename and row or page references. Skip preparation if you already have reviewed CSV or XLSX exports. See [source status](../../../docs/india-data-sources.md) before using the records outside local review.
 
-The import writes a compact lookup under 20 MB. `--include-unverified` explicitly opts into including unverified rows. For a local review, pair it with `--output` to create a separate lookup file. The production API loads the committed lookup once per serverless instance. It uses exact normalized names and source-provided aliases for checks, and also offers one-edit fuzzy search suggestions. Conflicting ingredient lists for a brand require an exact ingredient name to check. The report measures local exact resolution of the supplied names and does not send them to openFDA.
+Set `files` and `columns` in `backend/data/mapping.yaml` to match each source. Only `composition` is required for ingredient-only exports. For split composition columns, list them in order. If an XLSX uses a non-default sheet or header row, set `sheet` or `header_row`. Compositions use `+` by default. Change `separator` to match the source's explicit delimiter. Map `aliases` only when the source confirms the alternate spelling. For brand rows, map manufacturer, form, strength, and pack if the export supplies them. Official denotes source provenance. `verified` requires a pharmacist reviewer name and review date.
+
+Check `rejects.csv` before relying on a build. The coverage percentage uses distinct imported brand names. Brands with multiple conflicting compositions count as unresolved. The unresolved list also includes rejected brand names without a usable match. Optionally pass `--names` with a text file or a CSV containing `name` to add a separate local query sample.
+
+To assess the unverified A-Z CSV locally, build a separate ignored preview:
+
+```sh
+python -m scripts.import_drugs --include-unverified --output backend/data/raw/india-preview.sqlite --rejects backend/data/raw/preview-rejects.csv
+python -m scripts.coverage_report --data backend/data/raw/india-preview.sqlite --rejects backend/data/raw/preview-rejects.csv
+```
+
+## Redeploy to med-safe-one
+
+Check redistribution permission for each source before packaging the database. Put only cleared CSV/XLSX inputs in a separate local directory, then build `backend/data/drugs.sqlite` with `python -m scripts.import_drugs --raw-dir <cleared-source-directory>`. Use the default confidence filter. A Git checkout without the ignored database continues to use openFDA.
+
+On a Linux build machine linked to the existing `med-safe-one` project, run `vercel pull --yes --environment=production` and `vercel build --prod`. Check that `.vercel/output/functions` contains `backend/data/drugs.sqlite` inside the API function and that no raw inputs are present. Deploy the verified build with `vercel deploy --prebuilt --prod`, then check `/api/health`, `/api/drugs/search`, and `/api/interactions/check` on `med-safe-one.vercel.app`. See [Vercel's build and deploy instructions](https://vercel.com/docs/cli/build).

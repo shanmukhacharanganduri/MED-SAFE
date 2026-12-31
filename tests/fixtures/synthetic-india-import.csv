@@ -1,6 +1,6 @@
-Brand,Composition,Strength,Form,Aliases
-Fixture Duo,Fixture Alpha 10mg + Fixture Beta 20mg,,Tablet,Fixture Duoo
-Fixture Solo,Fixture Gamma 5mg/mL,,Solution,
-Fixture Echo,Fixture Beta,20 mg,Tablet,
-,Fixture Alpha,,,Fixture Alffa
-Fixture Invalid,Fixture Alpha 10mg +,,,
+Brand,Composition,Strength,Form,Aliases,Manufacturer,Pack,ATC,Verified by,Verified on
+Fixture Duo,Fixture Alpha (10mg) + Fixture Beta 20mg,,Tablet,Fixture Duoo,Fixture maker,Fixture pack,,Fixture reviewer,2020-01-01
+Fixture Solo,Fixture Gamma 5mg/mL,,Solution,,,,,Fixture reviewer,2020-01-01
+Fixture Echo,Fixture Beta,20 mg,Tablet,,,,,Fixture reviewer,2020-01-01
+,Fixture Alpha,,,Fixture Alffa,,,Z99ZZ99,Fixture reviewer,2020-01-01
+Fixture Invalid,Fixture Alpha 10mg +,,,,,,,Fixture reviewer,2020-01-01

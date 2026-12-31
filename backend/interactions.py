@@ -58,7 +58,7 @@ JOINED_PREFIX = re.compile(r"\b(non|anti)([a-z]{4,})\b")
 SEPARATED_PREFIX = re.compile(r"\b(non|anti) (?=[a-z]{4,}\b)")
 
 # The bundled catalog is read once when this serverless instance starts.
-drug_catalog = DrugCatalog.load()
+drug_catalog = DrugCatalog()
 
 
 def clean_drug_name(name: str) -> str:
@@ -256,7 +256,7 @@ async def search_drugs(request: Request, q: str = Query(min_length=2, max_length
                         ingredients = list(generic_names)
                     results.setdefault(key, {
                         "name": match, "type": result_type, "ingredients": ingredients,
-                        "strength": "", "source": SOURCE, "confidence": "official",
+                        "strength": "", "form": "", "source": SOURCE, "confidence": "official",
                     })
     return {"results": list(results.values())[:SEARCH_LIMIT]}
 

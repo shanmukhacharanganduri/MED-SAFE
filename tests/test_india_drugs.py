@@ -1,8 +1,9 @@
 import csv
 import json
 import shutil
+import sqlite3
 import unittest
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -27,6 +28,11 @@ MAPPING = """sources:
       strength: Strength
       form: Form
       aliases: Aliases
+      manufacturer: Manufacturer
+      pack: Pack
+      atc_code: ATC
+      verified_by: Verified by
+      verified_on: Verified on
 """
 
 
@@ -36,24 +42,31 @@ class ImportTests(unittest.TestCase):
         self.raw = self.root / "raw"
         self.raw.mkdir()
         shutil.copyfile(FIXTURE, self.raw / FIXTURE.name)
-        self.output = self.root / "drugs.json"
+        self.output = self.root / "drugs.sqlite"
         self.rejects = self.raw / "rejects.csv"
         self.mapping = self.root / "mapping.yaml"
 
     def build(self, confidence="official", include_unverified=False):
         self.mapping.write_text(MAPPING.format(confidence=confidence), encoding="utf-8")
         stats = build_catalog(self.raw, self.mapping, self.output, self.rejects, include_unverified)
-        return DrugCatalog.load(self.output), stats
+        return DrugCatalog(self.output), stats
 
     def test_csv_build_splits_strengths_and_preserves_provenance(self):
         catalog, stats = self.build()
         self.assertEqual(stats["rows"], 4)
         self.assertEqual(stats["rejected"], 1)
-        duo = next(row for row in catalog.rows if row["brand"] == "Fixture Duo")
-        self.assertEqual(duo["ingredients"], ["Fixture Alpha", "Fixture Beta"])
-        self.assertEqual(duo["strength"], "10 mg + 20 mg")
+        with closing(catalog.connect()) as db:
+            duo = db.execute("SELECT * FROM brands WHERE brand_name = 'Fixture Duo'").fetchone()
+            links = db.execute("""SELECT i.name_display, bi.strength_value, bi.strength_unit
+                FROM brand_ingredients bi JOIN ingredients i ON i.id = bi.ingredient_id
+                WHERE bi.brand_id = ? ORDER BY bi.rowid""", (duo["id"],)).fetchall()
+            self.assertEqual([tuple(row) for row in links], [("Fixture Alpha", 10, "mg"), ("Fixture Beta", 20, "mg")])
+            self.assertEqual(db.execute("SELECT atc_code FROM ingredients WHERE name_display = 'Fixture Alpha'").fetchone()[0], "Z99ZZ99")
+        self.assertEqual(duo["strength_text"], "10 mg + 20 mg")
         self.assertEqual(duo["form"], "Tablet")
+        self.assertEqual((duo["manufacturer"], duo["pack"]), ("Fixture maker", "Fixture pack"))
         self.assertEqual(duo["source"], "Synthetic fixture")
+        self.assertEqual(duo["source_file"], FIXTURE.name)
         self.assertEqual(duo["confidence"], "official")
         self.assertRegex(duo["imported_on"], r"^\d{4}-\d{2}-\d{2}$")
         self.assertEqual(catalog.resolve("  fixture-DUOO  "), ("Fixture Alpha", "Fixture Beta"))
@@ -66,11 +79,11 @@ class ImportTests(unittest.TestCase):
 
     def test_unverified_rows_require_explicit_opt_in(self):
         catalog, stats = self.build("unverified")
-        self.assertEqual(catalog.rows, [])
-        self.assertEqual(stats["excluded_unverified"], 4)
+        self.assertEqual(catalog.search("fixture", 10), [])
+        self.assertEqual(stats["excluded_unverified"], 5)
         catalog, stats = self.build("unverified", include_unverified=True)
         self.assertEqual(stats["rows"], 4)
-        self.assertEqual({row["confidence"] for row in catalog.rows}, {"unverified"})
+        self.assertEqual({row["confidence"] for row in catalog.search("fixture", 10)}, {"unverified"})
         self.assertEqual(stats["rejected"], 1)
 
     def test_csv_row_with_extra_column_is_rejected_instead_of_truncated(self):
@@ -80,6 +93,23 @@ class ImportTests(unittest.TestCase):
         self.assertEqual((stats["rows"], stats["rejected"]), (3, 2))
         self.assertIsNone(catalog.resolve("Fixture Duo"))
         self.assertIn("Unexpected number of columns", self.rejects.read_text(encoding="utf-8"))
+
+    def test_verified_rows_without_a_reviewer_are_rejected(self):
+        raw = self.raw / FIXTURE.name
+        raw.write_text(raw.read_text(encoding="utf-8").replace("Fixture reviewer", ""), encoding="utf-8")
+        catalog, stats = self.build("verified")
+        self.assertEqual((stats["rows"], stats["rejected"]), (0, 5))
+        self.assertEqual(catalog.search("fixture", 10), [])
+
+    def test_explicit_percent_basis_is_preserved(self):
+        raw = self.raw / FIXTURE.name
+        raw.write_text(raw.read_text(encoding="utf-8").replace("Fixture Gamma 5mg/mL", "Fixture Gamma (2% w/w)"),
+                       encoding="utf-8")
+        catalog, _ = self.build()
+        with closing(catalog.connect()) as db:
+            strength = db.execute("""SELECT bi.strength_value, bi.strength_unit FROM brand_ingredients bi
+                JOIN brands b ON b.id = bi.brand_id WHERE b.brand_name = 'Fixture Solo'""").fetchone()
+        self.assertEqual(tuple(strength), (2, "% w/w"))
 
     def test_xlsx_uses_mapping_and_same_five_fixture_rows(self):
         from openpyxl import Workbook
@@ -97,13 +127,19 @@ class ImportTests(unittest.TestCase):
             "    columns:", "    sheet: Products\n    header_row: 2\n    columns:"), encoding="utf-8")
         stats = build_catalog(self.raw, self.mapping, self.output, self.rejects)
         self.assertEqual((stats["rows"], stats["rejected"]), (4, 1))
-        self.assertEqual(DrugCatalog.load(self.output).resolve("Fixture Solo"), ("Fixture Gamma",))
+        catalog = DrugCatalog(self.output)
+        self.assertEqual(catalog.resolve("Fixture Solo"), ("Fixture Gamma",))
+        with closing(catalog.connect()) as db:
+            row = db.execute("SELECT confidence, verified_by, verified_on FROM brands WHERE brand_name = ?",
+                             ("Fixture Solo",)).fetchone()
+            self.assertEqual(tuple(row), ("verified", "Fixture reviewer", "2020-01-01"))
 
     def test_coverage_counts_queries_and_normalizes_unresolved_names(self):
         catalog, _ = self.build()
         result = report(catalog, ["Fixture Duo", "Missing", " MISSING ", "Fixture Alpha"])
         self.assertEqual((result["total_brands"], result["total_ingredients"]), (3, 3))
         self.assertEqual(result["brands_by_confidence"]["official"], 3)
+        self.assertEqual(result["percent_brands_resolved"], 100)
         self.assertEqual(result["percent_resolved"], 50)
         self.assertEqual(result["top_unresolved"], [{"name": "missing", "count": 2}])
 
@@ -115,9 +151,9 @@ class IndiaApiTests(unittest.TestCase):
         shutil.copyfile(FIXTURE, root / FIXTURE.name)
         mapping = root / "mapping.yaml"
         mapping.write_text(MAPPING.format(confidence="verified"), encoding="utf-8")
-        lookup = root / "drugs.json"
+        lookup = root / "drugs.sqlite"
         build_catalog(root, mapping, lookup, root / "rejects.csv")
-        self.catalog = DrugCatalog.load(lookup)
+        self.catalog = DrugCatalog(lookup)
         stack.enter_context(patch.object(interactions, "drug_catalog", self.catalog))
         for state in (interactions.cache, interactions.request_times):
             state.clear()
@@ -156,7 +192,7 @@ class IndiaApiTests(unittest.TestCase):
         self.assertEqual([row["type"] for row in results], ["brand"] * 3 + ["ingredient"] * 3)
         self.assertEqual(results[0], {
             "name": "Fixture Duo", "type": "brand", "ingredients": ["Fixture Alpha", "Fixture Beta"],
-            "strength": "10 mg + 20 mg", "source": "Synthetic fixture", "confidence": "verified",
+            "strength": "10 mg + 20 mg", "form": "Tablet", "source": "Synthetic fixture", "confidence": "verified",
         })
         self.assertEqual(self.calls, [])
 
@@ -192,11 +228,11 @@ class IndiaApiTests(unittest.TestCase):
         self.assertEqual(result["unknownDrugs"], [{"status": "drug_not_found", "name": "Fixture Beta"}])
 
     def test_conflicting_formula_does_not_guess_or_fall_back_by_brand(self):
-        duo = next(row for row in self.catalog.rows if row["brand"] == "Fixture Duo")
-        catalog = DrugCatalog(self.catalog.rows + [{**duo, "ingredients": ["Fixture Gamma"]}])
+        with closing(sqlite3.connect(self.catalog.path)) as db, db:
+            echo = db.execute("SELECT id FROM brands WHERE brand_name = 'Fixture Solo'").fetchone()[0]
+            db.execute("INSERT INTO brand_names VALUES (?, ?)", ("fixture duo", echo))
         self.label("Fixture Gamma")
-        with patch.object(interactions, "drug_catalog", catalog):
-            result = self.check("Fixture Duo", "Fixture Solo")
+        result = self.check("Fixture Duo", "Fixture Solo")
         self.assertEqual(result["pairs"][0]["status"], "drug_not_found")
         self.assertEqual(self.calls, ["Fixture Gamma"])
 
@@ -218,6 +254,6 @@ class IndiaBundleTests(unittest.TestCase):
     def test_vercel_ships_reviewed_artifact_and_excludes_raw_files(self):
         config = json.loads((DATA_PATH.parents[2] / "vercel.json").read_text(encoding="utf-8"))
         function = config["functions"]["api/index.py"]
-        self.assertEqual(function["includeFiles"], "backend/data/drugs.json")
+        self.assertEqual(function["includeFiles"], "backend/data/drugs.sqlite")
         self.assertIn("backend/data/raw/**", function["excludeFiles"])
-        DrugCatalog.load()
+        self.assertIsNone(DrugCatalog(DATA_PATH.with_name("absent.sqlite")).resolve("Fixture Duo"))

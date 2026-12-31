@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 import main
 from api import index as vercel
 from backend import interactions
+from backend.drug_catalog import DATA_PATH, DrugCatalog
 
 
 class DeploymentTests(unittest.TestCase):
@@ -18,6 +19,7 @@ class DeploymentTests(unittest.TestCase):
         interactions.request_times.clear()
         self.addCleanup(interactions.request_times.clear)
         self.addCleanup(reload, main)
+        self.enterContext(patch.object(interactions, "drug_catalog", DrugCatalog(DATA_PATH.with_name("absent.sqlite"))))
 
     def test_health_and_only_supported_routes(self):
         with TestClient(main.app) as client:
@@ -65,7 +67,7 @@ class DeploymentTests(unittest.TestCase):
             for path in ("/api/drugs/search?q=ibu", rewrites["/api/drugs/search"] + "&q=ibu"):
                 self.assertEqual(client.get(path).json(), {"results": [{
                     "name": "Ibuprofen", "type": "ingredient", "ingredients": ["Ibuprofen"],
-                    "strength": "", "source": interactions.SOURCE, "confidence": "official",
+                    "strength": "", "form": "", "source": interactions.SOURCE, "confidence": "official",
                 }]})
             for path in ("/api/interactions/check", rewrites["/api/interactions/check"]):
                 response = client.post(path, json={"drugs": ["Ibuprofen", "Fixture Brand"]})
@@ -93,10 +95,10 @@ class DeploymentTests(unittest.TestCase):
             response = client.get("/drugs/search", params={"q": "drug nam"})
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json(), {"results": [
-                {"name": "Drug Name Two", "type": "brand", "ingredients": ["DRUG NAME ONE"], "strength": "",
+                {"name": "Drug Name Two", "type": "brand", "ingredients": ["DRUG NAME ONE"], "strength": "", "form": "",
                  "source": interactions.SOURCE, "confidence": "official"},
                 {"name": "Drug Name One", "type": "ingredient", "ingredients": ["Drug Name One"],
-                 "strength": "", "source": interactions.SOURCE, "confidence": "official"},
+                 "strength": "", "form": "", "source": interactions.SOURCE, "confidence": "official"},
             ]})
             self.assertEqual(client.get("/drugs/search", params={"q": "x"}).status_code, 422)
 

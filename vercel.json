@@ -16,7 +16,7 @@
   "functions": {
     "api/index.py": {
       "maxDuration": 10,
-      "includeFiles": "backend/data/drugs.json",
+      "includeFiles": "backend/data/drugs.sqlite",
       "excludeFiles": "{frontend/**,docs/**,tests/**,scripts/**,backend/data/raw/**,backend/data/mapping.yaml,Dockerfile,render.yaml}"
     }
   },

@@ -1,0 +1,223 @@
+import csv
+import json
+import shutil
+import unittest
+from contextlib import ExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import httpx
+from fastapi.testclient import TestClient
+
+from api.index import app
+from backend import interactions
+from backend.drug_catalog import DATA_PATH, DrugCatalog
+from scripts.coverage_report import report
+from scripts.import_drugs import build_catalog
+
+FIXTURE = Path(__file__).parent / "fixtures" / "synthetic-india-import.csv"
+MAPPING = """sources:
+  Synthetic fixture:
+    files: ["synthetic-*"]
+    confidence: {confidence}
+    columns:
+      brand: Brand
+      composition: Composition
+      strength: Strength
+      form: Form
+      aliases: Aliases
+"""
+
+
+class ImportTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.raw = self.root / "raw"
+        self.raw.mkdir()
+        shutil.copyfile(FIXTURE, self.raw / FIXTURE.name)
+        self.output = self.root / "drugs.json"
+        self.rejects = self.raw / "rejects.csv"
+        self.mapping = self.root / "mapping.yaml"
+
+    def build(self, confidence="official", include_unverified=False):
+        self.mapping.write_text(MAPPING.format(confidence=confidence), encoding="utf-8")
+        stats = build_catalog(self.raw, self.mapping, self.output, self.rejects, include_unverified)
+        return DrugCatalog.load(self.output), stats
+
+    def test_csv_build_splits_strengths_and_preserves_provenance(self):
+        catalog, stats = self.build()
+        self.assertEqual(stats["rows"], 4)
+        self.assertEqual(stats["rejected"], 1)
+        duo = next(row for row in catalog.rows if row["brand"] == "Fixture Duo")
+        self.assertEqual(duo["ingredients"], ["Fixture Alpha", "Fixture Beta"])
+        self.assertEqual(duo["strength"], "10 mg + 20 mg")
+        self.assertEqual(duo["form"], "Tablet")
+        self.assertEqual(duo["source"], "Synthetic fixture")
+        self.assertEqual(duo["confidence"], "official")
+        self.assertRegex(duo["imported_on"], r"^\d{4}-\d{2}-\d{2}$")
+        self.assertEqual(catalog.resolve("  fixture-DUOO  "), ("Fixture Alpha", "Fixture Beta"))
+        self.assertEqual(catalog.resolve("FIXTURE ALFFA"), ("Fixture Alpha",))
+        self.assertIsNone(catalog.resolve("Fixture Dou"))
+        self.assertEqual(catalog.search("Fixture Dou", 10)[0]["name"], "Fixture Duo")
+        with self.rejects.open(encoding="utf-8", newline="") as stream:
+            rejects = list(csv.DictReader(stream))
+        self.assertEqual([entry["brand"] for entry in rejects], ["Fixture Invalid"])
+
+    def test_unverified_rows_require_explicit_opt_in(self):
+        catalog, stats = self.build("unverified")
+        self.assertEqual(catalog.rows, [])
+        self.assertEqual(stats["excluded_unverified"], 4)
+        catalog, stats = self.build("unverified", include_unverified=True)
+        self.assertEqual(stats["rows"], 4)
+        self.assertEqual({row["confidence"] for row in catalog.rows}, {"unverified"})
+        self.assertEqual(stats["rejected"], 1)
+
+    def test_csv_row_with_extra_column_is_rejected_instead_of_truncated(self):
+        raw = self.raw / FIXTURE.name
+        raw.write_text(raw.read_text(encoding="utf-8").replace("Fixture Duoo", "Fixture Duoo,extra"), encoding="utf-8")
+        catalog, stats = self.build()
+        self.assertEqual((stats["rows"], stats["rejected"]), (3, 2))
+        self.assertIsNone(catalog.resolve("Fixture Duo"))
+        self.assertIn("Unexpected number of columns", self.rejects.read_text(encoding="utf-8"))
+
+    def test_xlsx_uses_mapping_and_same_five_fixture_rows(self):
+        from openpyxl import Workbook
+
+        workbook = Workbook()
+        workbook.create_sheet("Products")
+        sheet = workbook["Products"]
+        sheet.append(["Fixture title"])
+        with FIXTURE.open(encoding="utf-8", newline="") as stream:
+            for row in csv.reader(stream):
+                sheet.append(row)
+        workbook.save(self.raw / "synthetic-products.xlsx")
+        (self.raw / FIXTURE.name).unlink()
+        self.mapping.write_text(MAPPING.format(confidence="verified").replace(
+            "    columns:", "    sheet: Products\n    header_row: 2\n    columns:"), encoding="utf-8")
+        stats = build_catalog(self.raw, self.mapping, self.output, self.rejects)
+        self.assertEqual((stats["rows"], stats["rejected"]), (4, 1))
+        self.assertEqual(DrugCatalog.load(self.output).resolve("Fixture Solo"), ("Fixture Gamma",))
+
+    def test_coverage_counts_queries_and_normalizes_unresolved_names(self):
+        catalog, _ = self.build()
+        result = report(catalog, ["Fixture Duo", "Missing", " MISSING ", "Fixture Alpha"])
+        self.assertEqual((result["total_brands"], result["total_ingredients"]), (3, 3))
+        self.assertEqual(result["brands_by_confidence"]["official"], 3)
+        self.assertEqual(result["percent_resolved"], 50)
+        self.assertEqual(result["top_unresolved"], [{"name": "missing", "count": 2}])
+
+
+class IndiaApiTests(unittest.TestCase):
+    def setUp(self):
+        stack = self.enterContext(ExitStack())
+        root = Path(stack.enter_context(TemporaryDirectory()))
+        shutil.copyfile(FIXTURE, root / FIXTURE.name)
+        mapping = root / "mapping.yaml"
+        mapping.write_text(MAPPING.format(confidence="verified"), encoding="utf-8")
+        lookup = root / "drugs.json"
+        build_catalog(root, mapping, lookup, root / "rejects.csv")
+        self.catalog = DrugCatalog.load(lookup)
+        stack.enter_context(patch.object(interactions, "drug_catalog", self.catalog))
+        for state in (interactions.cache, interactions.request_times):
+            state.clear()
+            self.addCleanup(state.clear)
+        self.client = stack.enter_context(TestClient(app))
+        self.calls = []
+        self.labels = {}
+
+        def respond(request):
+            name = request.url.params["search"].split('"')[1]
+            self.calls.append(name)
+            record = self.labels.get(name)
+            if record is None:
+                return httpx.Response(404, json={"error": {"code": "NOT_FOUND"}})
+            return httpx.Response(200, json={"results": [record]})
+
+        stack.enter_context(patch.object(interactions, "openfda_client",
+                                          lambda: httpx.AsyncClient(transport=httpx.MockTransport(respond))))
+
+    def label(self, ingredient, interaction="", substances=None):
+        self.labels[ingredient] = {
+            "openfda": {"generic_name": [ingredient], "substance_name": substances or [ingredient]},
+            "drug_interactions": [interaction],
+            "set_id": ingredient,
+        }
+
+    def check(self, *names, **params):
+        response = self.client.post("/api/interactions/check", params=params, json={"drugs": names})
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def test_search_ranks_brands_before_ingredients_with_required_metadata(self):
+        response = self.client.get("/api/drugs/search", params={"q": "fixture"})
+        self.assertEqual(response.status_code, 200)
+        results = response.json()["results"]
+        self.assertEqual([row["type"] for row in results], ["brand"] * 3 + ["ingredient"] * 3)
+        self.assertEqual(results[0], {
+            "name": "Fixture Duo", "type": "brand", "ingredients": ["Fixture Alpha", "Fixture Beta"],
+            "strength": "10 mg + 20 mg", "source": "Synthetic fixture", "confidence": "verified",
+        })
+        self.assertEqual(self.calls, [])
+
+    def test_combo_checks_each_ingredient_and_skips_internal_mentions(self):
+        self.label("Fixture Alpha", "Fixture Beta is contraindicated in this synthetic fixture.")
+        self.label("Fixture Beta")
+        self.label("Fixture Gamma", "Monitor Fixture Beta in this synthetic fixture.")
+        result = self.check("Fixture Duoo", "Fixture Solo")["pairs"][0]
+        self.assertCountEqual(self.calls, ["Fixture Alpha", "Fixture Beta", "Fixture Gamma"])
+        self.assertEqual(result["ingredientsA"], ["Fixture Alpha", "Fixture Beta"])
+        self.assertEqual(result["ingredientsB"], ["Fixture Gamma"])
+        self.assertEqual(result["verdict"], "ask_doctor")
+        self.assertFalse(result["flagged_contraindicated"])
+        self.assertEqual(result["excerpts"][0]["labelDrug"], "Fixture Gamma")
+        label_text = self.check("Fixture Duoo", "Fixture Solo", fullLabelId=result["excerpts"][0]["labelTextId"])
+        self.assertEqual(label_text["text"], "Monitor Fixture Beta in this synthetic fixture.")
+
+    def test_partial_combo_or_unresolved_name_cannot_return_green(self):
+        self.label("Fixture Alpha")
+        self.label("Fixture Gamma")
+        result = self.check("Fixture Duo", "Fixture Solo")
+        self.assertEqual(result["pairs"][0]["verdict"], "cannot_check")
+        self.assertEqual(result["unknownDrugs"], [{"status": "drug_not_found", "name": "Fixture Beta"}])
+        result = self.check("Fixture Dou", "Fixture Solo")
+        self.assertEqual(result["pairs"][0]["status"], "drug_not_found")
+        self.assertIn("Fixture Dou", self.calls)
+
+    def test_one_known_component_can_still_show_label_evidence(self):
+        self.label("Fixture Alpha")
+        self.label("Fixture Gamma", "Fixture Alpha is contraindicated in this synthetic fixture.")
+        result = self.check("Fixture Duo", "Fixture Solo")
+        self.assertEqual(result["pairs"][0]["verdict"], "do_not_combine")
+        self.assertEqual(result["unknownDrugs"], [{"status": "drug_not_found", "name": "Fixture Beta"}])
+
+    def test_conflicting_formula_does_not_guess_or_fall_back_by_brand(self):
+        duo = next(row for row in self.catalog.rows if row["brand"] == "Fixture Duo")
+        catalog = DrugCatalog(self.catalog.rows + [{**duo, "ingredients": ["Fixture Gamma"]}])
+        self.label("Fixture Gamma")
+        with patch.object(interactions, "drug_catalog", catalog):
+            result = self.check("Fixture Duo", "Fixture Solo")
+        self.assertEqual(result["pairs"][0]["status"], "drug_not_found")
+        self.assertEqual(self.calls, ["Fixture Gamma"])
+
+    def test_multi_ingredient_label_cannot_resolve_one_ingredient(self):
+        self.label("Fixture Alpha", substances=["Fixture Alpha", "Fixture Beta"])
+        self.label("Fixture Gamma")
+        result = self.check("Fixture Alpha", "Fixture Solo")
+        self.assertEqual(result["pairs"][0]["status"], "drug_not_found")
+
+    def test_aliases_for_same_ingredient_do_not_compare_it_to_itself(self):
+        self.label("Fixture Alpha", "Fixture Alpha is mentioned in this synthetic fixture.")
+        result = self.check("Fixture Alpha", "Fixture Alffa")
+        self.assertEqual(self.calls, ["Fixture Alpha"])
+        self.assertEqual(result["pairs"][0]["status"], "same_ingredients")
+        self.assertEqual(result["pairs"][0]["verdict"], "cannot_check")
+
+
+class IndiaBundleTests(unittest.TestCase):
+    def test_vercel_ships_reviewed_artifact_and_excludes_raw_files(self):
+        config = json.loads((DATA_PATH.parents[2] / "vercel.json").read_text(encoding="utf-8"))
+        function = config["functions"]["api/index.py"]
+        self.assertEqual(function["includeFiles"], "backend/data/drugs.json")
+        self.assertIn("backend/data/raw/**", function["excludeFiles"])
+        DrugCatalog.load()

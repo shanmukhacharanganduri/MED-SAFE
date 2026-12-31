@@ -1,0 +1,33 @@
+# Column names are templates. Match them to the actual export before importing.
+sources:
+  CDSCO:
+    files: ["cdsco*.csv", "cdsco*.xlsx"]
+    confidence: unverified
+    columns: &products
+      brand: Brand
+      composition: Composition
+      strength: Strength
+      form: Form
+  NPPA:
+    files: ["nppa*.csv", "nppa*.xlsx"]
+    confidence: unverified
+    columns: *products
+  NLEM 2022:
+    files: ["nlem*.csv", "nlem*.xlsx"]
+    confidence: unverified
+    columns:
+      composition: Ingredient
+      strength: Strength
+      form: Form
+  Jan Aushadhi:
+    files: ["janaushadhi*.csv", "janaushadhi*.xlsx"]
+    confidence: unverified
+    columns:
+      composition: Composition
+      strength: Strength
+      form: Form
+  WHO ATC:
+    files: ["who-atc*.csv", "who-atc*.xlsx"]
+    confidence: unverified
+    columns:
+      composition: Ingredient

@@ -7,12 +7,13 @@ from collections import OrderedDict, deque
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from itertools import combinations
+from itertools import combinations, product
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
 
+from .drug_catalog import DrugCatalog, SearchResult, drug_key
 from .excerpts import (
     EXCERPTS_PER_DIRECTION,
     MatchedExcerpt,
@@ -47,7 +48,7 @@ MAX_TRACKED_IPS = 4096
 
 CONTRAINDICATED = re.compile(r"\bcontraindicated\b", re.IGNORECASE)
 CONTRAINDICATION_NEGATION = re.compile(r"\b(?:not|no\s+longer)\s+\Z", re.IGNORECASE)
-COMBINATION = re.compile(r"\s+and\s+|[,+;/]")
+COMBINATION = re.compile(r"\s+and\s+|[&,+;/]")
 SEARCH_SPECIAL = re.compile(r'([+\-=&|><!(){}\[\]^"~*?:\\/\s])')
 CLASS_FIELDS = ("pharm_class_epc", "pharm_class_moa", "pharm_class_cs")
 CLASS_TAG = re.compile(r"\s*\[(?:EPC|MoA|CS|Chemical/Ingredient)\]$", re.IGNORECASE)
@@ -55,6 +56,9 @@ PARENTHETICAL_INITIALISM = re.compile(r"\(([A-Z][A-Z0-9]{2,7}s?)\)")
 GENERIC_CLASS_TAIL = re.compile(r"\s+(?:agents?|drugs?|medications?)$")
 JOINED_PREFIX = re.compile(r"\b(non|anti)([a-z]{4,})\b")
 SEPARATED_PREFIX = re.compile(r"\b(non|anti) (?=[a-z]{4,}\b)")
+
+# The bundled catalog is read once when this serverless instance starts.
+drug_catalog = DrugCatalog.load()
 
 
 def clean_drug_name(name: str) -> str:
@@ -82,6 +86,7 @@ class Label:
     classes: tuple[str, ...]
     interactions: tuple[str, ...]
     set_id: str | None
+    substance_names: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -133,7 +138,8 @@ def parse_label(record: dict, name: str) -> Label | None:
     metadata = record.get("openfda", {})
     generic_names = strings(metadata.get("generic_name"))
     brand_names = strings(metadata.get("brand_name"))
-    substances = {normalized(value) for value in strings(metadata.get("substance_name"))}
+    substance_names = strings(metadata.get("substance_name"))
+    substances = {normalized(value) for value in substance_names}
     generics = {normalized(value) for value in generic_names}
     brands = {normalized(value) for value in brand_names}
     # A generic phrase can resolve a single-ingredient salt, but a partial brand
@@ -152,7 +158,25 @@ def parse_label(record: dict, name: str) -> Label | None:
         tuple(dict.fromkeys(value for field in CLASS_FIELDS for value in strings(metadata.get(field)))),
         strings(record.get("drug_interactions")),
         record.get("set_id"),
+        substance_names,
     )
+
+
+def single_ingredient_labels(name: str, labels: tuple[Label, ...]) -> tuple[Label, ...]:
+    key = normalized(name)
+    matches = []
+    for label in labels:
+        substances = {normalized(value) for value in label.substance_names}
+        generics = {normalized(value) for value in label.generic_names}
+        if len(substances) > 1 or any(COMBINATION.search(value) for value in substances):
+            continue
+        salt = len(substances) == 1 and any(value.startswith(f"{key} ") or value == key for value in substances)
+        if generics and all(
+            not COMBINATION.search(generic) and (generic == key or (salt and generic.startswith(f"{key} ")))
+            for generic in generics
+        ):
+            matches.append(label)
+    return tuple(matches)
 
 
 def openfda_client() -> httpx.AsyncClient:
@@ -196,14 +220,18 @@ async def fetch_labels(client: httpx.AsyncClient, name: str) -> tuple[Label, ...
 
 
 @router.get("/drugs/search")
-async def search_drugs(request: Request, q: str = Query(min_length=2, max_length=60)) -> dict[str, list[str]]:
+async def search_drugs(request: Request, q: str = Query(min_length=2, max_length=60)) -> dict[str, list[SearchResult]]:
     try:
         name = clean_drug_name(q)
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     enforce_rate_limit(request)
 
-    fields = ("generic_name", "brand_name")
+    local = drug_catalog.search(name, SEARCH_LIMIT)
+    if local:
+        return {"results": local}
+
+    fields = {"brand_name": "brand", "generic_name": "ingredient"}
     # Wildcards in the exact fields match the start of a full name and are case-sensitive.
     variants = dict.fromkeys((name, name.lower(), name.upper(), name.title()))
     prefixes = [SEARCH_SPECIAL.sub(lambda match: "\\" + match[0], variant) for variant in variants]
@@ -215,13 +243,21 @@ async def search_drugs(request: Request, q: str = Query(min_length=2, max_length
         raise HTTPException(503, "FDA drug labels are temporarily unavailable. Try again later.") from error
 
     prefix = normalized(name)
-    results = {}
-    for record in records:
-        for field in fields:
-            for match in strings(record.get("openfda", {}).get(field)):
+    results: dict[str, SearchResult] = {}
+    for field, result_type in fields.items():
+        for record in records:
+            metadata = record.get("openfda", {})
+            for match in strings(metadata.get(field)):
                 key = normalized(match)
                 if key.startswith(prefix):
-                    results.setdefault(key, match)
+                    ingredients = list(strings(metadata.get("substance_name")))
+                    generic_names = strings(metadata.get("generic_name"))
+                    if not ingredients and len(generic_names) == 1 and not COMBINATION.search(normalized(generic_names[0])):
+                        ingredients = list(generic_names)
+                    results.setdefault(key, {
+                        "name": match, "type": result_type, "ingredients": ingredients,
+                        "strength": "", "source": SOURCE, "confidence": "official",
+                    })
     return {"results": list(results.values())[:SEARCH_LIMIT]}
 
 
@@ -351,28 +387,48 @@ async def check_labels(
     enforce_rate_limit(request)
     names = {}
     for name in body.drugs:
-        names.setdefault(normalized(name), name)
+        names.setdefault(drug_key(name), name)
     if len(names) < 2:
         raise HTTPException(422, "Add at least two different medication names.")
 
+    plans = {name: drug_catalog.resolve(name) for name in names.values()}
+    lookup_names = {}
+    for name, ingredients in plans.items():
+        for ingredient in (name,) if ingredients is None else ingredients:
+            lookup_names.setdefault(normalized(ingredient), ingredient)
     async with openfda_client() as client:
-        # Parallel lookups share a response window rather than adding deadlines.
-        results = await asyncio.gather(*(lookup(client, name) for name in names.values()), return_exceptions=True)
-    known = {}
-    unknown = []
+        # Each distinct ingredient is fetched once in the same parallel response window.
+        fetched = await asyncio.gather(*(lookup(client, name) for name in lookup_names.values()),
+                                       return_exceptions=True)
+    results = dict(zip(lookup_names, fetched))
+    known = {name: [] for name in plans}
+    missing = set()
+    unknown = {}
     unavailable = set()
     fetch_times = []
-    for name, result in zip(names.values(), results):
-        if isinstance(result, OpenFDAUnavailable):
-            unavailable.add(name)
-            continue
-        if isinstance(result, BaseException):
-            raise result
-        fetch_times.append(result.fetched_at)
-        if result.labels:
-            known[name] = (result.labels, mention_patterns(name, result.labels))
-        else:
-            unknown.append({"status": "drug_not_found", "name": name})
+    prepared = {}
+    for name, ingredients in plans.items():
+        if ingredients == ():
+            missing.add(name)
+            unknown.setdefault(drug_key(name), {"status": "drug_not_found", "name": name})
+        for ingredient in (name,) if ingredients is None else ingredients:
+            key = normalized(ingredient)
+            result = results[key]
+            if isinstance(result, OpenFDAUnavailable):
+                unavailable.add(name)
+                continue
+            if isinstance(result, BaseException):
+                raise result
+            fetch_times.append(result.fetched_at)
+            mapped = ingredients is not None
+            labels = single_ingredient_labels(ingredient, result.labels) if mapped else result.labels
+            if not labels:
+                missing.add(name)
+                unknown.setdefault(drug_key(ingredient), {"status": "drug_not_found", "name": ingredient})
+                continue
+            if (key, mapped) not in prepared:
+                prepared[key, mapped] = (key, ingredient, labels, mention_patterns(ingredient, labels))
+            known[name].append(prepared[key, mapped])
 
     pairs = []
     for name_a, name_b in combinations(names.values(), 2):
@@ -382,13 +438,18 @@ async def check_labels(
         flagged = False
         if name_a in unavailable or name_b in unavailable:
             status, verdict = "data_source_failed", "cannot_check"
-        elif name_a not in known or name_b not in known:
-            status, verdict = "drug_not_found", "cannot_check"
         else:
-            labels_a, pattern_a = known[name_a]
-            labels_b, pattern_b = known[name_b]
-            from_a = find_excerpts(name_a, labels_a, pattern_b)
-            from_b = find_excerpts(name_b, labels_b, pattern_a)
+            from_a = []
+            from_b = []
+            compared = False
+            for left, right in product(known[name_a], known[name_b]):
+                key_a, ingredient_a, labels_a, pattern_a = left
+                key_b, ingredient_b, labels_b, pattern_b = right
+                if key_a == key_b:
+                    continue
+                compared = True
+                from_a.extend(find_excerpts(ingredient_a, labels_a, pattern_b))
+                from_b.extend(find_excerpts(ingredient_b, labels_b, pattern_a))
             matches = from_a + from_b
             # Verdicts use the original matching sentences, before any truncation or de-duplication.
             flagged = any(has_contraindication(excerpt.text) for excerpt in matches)
@@ -402,6 +463,10 @@ async def check_labels(
                     if full_label_id == excerpt["labelTextId"]:
                         return {"text": match.section}
                     excerpts.append(excerpt)
+            elif name_a in missing or name_b in missing:
+                status, verdict = "drug_not_found", "cannot_check"
+            elif not compared:
+                status, verdict = "same_ingredients", "cannot_check"
             else:
                 status, verdict = "not_found_in_labels", "none_found"
         pair = {
@@ -417,6 +482,10 @@ async def check_labels(
             "verdict": verdict,
             "verdictText": VERDICT_TEXT[verdict],
         }
+        if plans[name_a]:
+            pair["ingredientsA"] = list(plans[name_a])
+        if plans[name_b]:
+            pair["ingredientsB"] = list(plans[name_b])
         if status == "not_found_in_labels":
             pair["message"] = NO_MENTION
         pairs.append(pair)
@@ -426,7 +495,7 @@ async def check_labels(
         raise HTTPException(404, "This label text is no longer available. Run the check again.")
     payload = {
         "pairs": pairs,
-        "unknownDrugs": unknown,
+        "unknownDrugs": list(unknown.values()),
         "fetchedAt": min(fetch_times).isoformat() if fetch_times else None,
     }
     if unavailable:

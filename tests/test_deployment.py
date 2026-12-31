@@ -63,7 +63,10 @@ class DeploymentTests(unittest.TestCase):
             for path in ("/api/health", rewrites["/api/health"]):
                 self.assertEqual(client.get(path).json(), {"status": "ok"})
             for path in ("/api/drugs/search?q=ibu", rewrites["/api/drugs/search"] + "&q=ibu"):
-                self.assertEqual(client.get(path).json(), {"results": ["Ibuprofen"]})
+                self.assertEqual(client.get(path).json(), {"results": [{
+                    "name": "Ibuprofen", "type": "ingredient", "ingredients": ["Ibuprofen"],
+                    "strength": "", "source": interactions.SOURCE, "confidence": "official",
+                }]})
             for path in ("/api/interactions/check", rewrites["/api/interactions/check"]):
                 response = client.post(path, json={"drugs": ["Ibuprofen", "Fixture Brand"]})
                 self.assertEqual(response.status_code, 200)
@@ -89,7 +92,12 @@ class DeploymentTests(unittest.TestCase):
         ):
             response = client.get("/drugs/search", params={"q": "drug nam"})
             self.assertEqual(response.status_code, 200)
-            self.assertEqual(response.json(), {"results": ["Drug Name One", "Drug Name Two"]})
+            self.assertEqual(response.json(), {"results": [
+                {"name": "Drug Name Two", "type": "brand", "ingredients": ["DRUG NAME ONE"], "strength": "",
+                 "source": interactions.SOURCE, "confidence": "official"},
+                {"name": "Drug Name One", "type": "ingredient", "ingredients": ["Drug Name One"],
+                 "strength": "", "source": interactions.SOURCE, "confidence": "official"},
+            ]})
             self.assertEqual(client.get("/drugs/search", params={"q": "x"}).status_code, 422)
 
     def test_search_reports_upstream_failure_after_one_retry(self):

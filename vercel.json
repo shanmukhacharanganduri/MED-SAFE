@@ -16,7 +16,8 @@
   "functions": {
     "api/index.py": {
       "maxDuration": 10,
-      "excludeFiles": "{frontend/**,docs/**,tests/**,Dockerfile,render.yaml}"
+      "includeFiles": "backend/data/drugs.json",
+      "excludeFiles": "{frontend/**,docs/**,tests/**,scripts/**,backend/data/raw/**,backend/data/mapping.yaml,Dockerfile,render.yaml}"
     }
   },
   "rewrites": [

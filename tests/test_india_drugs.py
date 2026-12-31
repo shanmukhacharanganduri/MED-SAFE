@@ -111,6 +111,18 @@ class ImportTests(unittest.TestCase):
                 JOIN brands b ON b.id = bi.brand_id WHERE b.brand_name = 'Fixture Solo'""").fetchone()
         self.assertEqual(tuple(strength), (2, "% w/w"))
 
+    def test_names_only_source_keeps_combinations_and_omits_product_details(self):
+        mapping = MAPPING.format(confidence="official").replace("    columns:", "    names_only: true\n    columns:")
+        self.mapping.write_text(mapping, encoding="utf-8")
+        build_catalog(self.raw, self.mapping, self.output, self.rejects)
+        catalog = DrugCatalog(self.output)
+        self.assertEqual(catalog.resolve("Fixture Duo"), ("Fixture Alpha", "Fixture Beta"))
+        with closing(catalog.connect()) as db:
+            brand = db.execute("SELECT manufacturer, form, strength_text, pack, source FROM brands WHERE brand_name = ?",
+                               ("Fixture Duo",)).fetchone()
+            self.assertEqual(tuple(brand), ("", "", "", "", "Synthetic fixture"))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM brand_ingredients WHERE strength_value IS NOT NULL OR strength_unit IS NOT NULL").fetchone()[0], 0)
+
     def test_xlsx_uses_mapping_and_same_five_fixture_rows(self):
         from openpyxl import Workbook
 

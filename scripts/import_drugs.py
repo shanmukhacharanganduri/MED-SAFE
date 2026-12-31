@@ -32,6 +32,7 @@ NAME = re.compile(r"[\w\s.'’()\-‐‑–—]+")
 AMBIGUOUS = re.compile(r"\band\b|\s\d+(?:[.,]\d+)?(?:\s|$)", re.I)
 MISSING = {"na", "n/a", "none", "unknown", "not available", "not specified"}
 NLEM_COMPONENT_MARKER = re.compile(r"\s*\([a-z]\)$", re.I)
+LOOKUP_COLUMNS = {"brand", "composition", "aliases", "source_file", "verified_by", "verified_on"}
 
 
 @dataclass(frozen=True)
@@ -59,7 +60,8 @@ def text(value: object) -> str:
                             or unicodedata.category(char) not in {"Cc", "Cf", "Cs"}).split())
 
 
-def composition_parts(composition: str, separator: str, component_markers: bool = False) -> list[Component]:
+def composition_parts(composition: str, separator: str, component_markers: bool = False,
+                      names_only: bool = False) -> list[Component]:
     ingredients = {}
     for part in composition.split(separator):
         part = part.strip()
@@ -79,7 +81,7 @@ def composition_parts(composition: str, separator: str, component_markers: bool 
         key = drug_key(name)
         if key in ingredients:
             raise ValueError("Repeated ingredient in composition")
-        ingredients[key] = Component(name, *strength(amount)) if amount else Component(name)
+        ingredients[key] = Component(name, *strength(amount)) if amount and not names_only else Component(name)
     return list(ingredients.values())
 
 
@@ -108,6 +110,8 @@ def mapped_rows(path: Path, spec: dict):
         headers = [text(value).casefold() for value in header]
         indices = {}
         for field, labels in spec["columns"].items():
+            if spec.get("names_only") and field not in LOOKUP_COLUMNS:
+                continue
             indices[field] = positions = []
             for label in labels if isinstance(labels, list) else [labels]:
                 key = text(label).casefold()
@@ -128,7 +132,7 @@ def mapped_rows(path: Path, spec: dict):
 def import_row(values: dict[str, str], spec: dict) -> tuple[list[Component], list[str]]:
     brand = values.get("brand", "")
     components = composition_parts(values.get("composition", ""), spec.get("separator", "+"),
-                                   spec.get("component_markers", False))
+                                   spec.get("component_markers", False), names_only=spec.get("names_only", False))
     if brand and (not 2 <= len(brand) <= 60 or not any(char.isalpha() for char in brand) or drug_key(brand) in MISSING):
         raise ValueError("Unparseable brand name")
     aliases = list(dict.fromkeys(text(alias) for alias in values.get("aliases", "").split("|") if text(alias)))

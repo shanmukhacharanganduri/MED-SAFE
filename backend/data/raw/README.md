@@ -13,7 +13,7 @@ python -m scripts.import_drugs
 python -m scripts.coverage_report
 ```
 
-The optional preparation step reads the supplied A-Z ZIP, NPPA revised MRP PDF, and NLEM 2022 gazette PDF already in this folder. It writes CSV files with the PDF filename and row or page references. Skip preparation if you already have reviewed CSV or XLSX exports. See [source status](../../../docs/india-data-sources.md) before using the records outside local review.
+The optional preparation step reads the supplied A-Z ZIP, NPPA revised MRP PDF, and NLEM 2022 gazette PDF already in this folder. It extracts names and compositions, with filename and page or row references for PDF entries. The supplied sources use `names_only` in the mapping. The catalog stores ingredient names and their combinations, plus source provenance. Skip preparation if you already have reviewed CSV or XLSX exports. See [source status](../../../docs/india-data-sources.md) before using the records outside local review.
 
 Set `files` and `columns` in `backend/data/mapping.yaml` to match each source. Only `composition` is required for ingredient-only exports. For split composition columns, list them in order. If an XLSX uses a non-default sheet or header row, set `sheet` or `header_row`. Compositions use `+` by default. Change `separator` to match the source's explicit delimiter. Map `aliases` only when the source confirms the alternate spelling. For brand rows, map manufacturer, form, strength, and pack if the export supplies them. Official denotes source provenance. `verified` requires a pharmacist reviewer name and review date.
 

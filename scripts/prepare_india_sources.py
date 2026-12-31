@@ -2,9 +2,9 @@
 
 import argparse
 import csv
+import io
 import json
 import re
-import shutil
 from bisect import bisect_right
 from collections import defaultdict
 from pathlib import Path
@@ -13,13 +13,26 @@ from zipfile import ZipFile
 
 import pdfplumber
 
-from scripts.import_drugs import DOSE, RAW_DIR, text
+from scripts.import_drugs import RAW_DIR, text
 
 ARCHIVE_MEMBER = "A_Z_medicines_dataset_of_India.csv"
+ARCHIVE_COLUMNS = ("name", "short_composition1", "short_composition2")
 NPPA_COLUMNS = (68, 103, 225, 307, 387, 540, 617)
 NPPA_HEADERS = {"S.No.", "Company", "Drug", "Strength", "Brand", "Pack"}
-FORM = re.compile(r"\b(?:tablets?|capsules?|injections?|oral solution|oral suspension|syrups?|solutions?)$", re.I)
 NLEM_NUMBER = re.compile(r"\d+(?:\.\d+)+")
+
+
+def archive_rows(path: Path):
+    # Select one known member and never unpack arbitrary archive paths.
+    with ZipFile(path) as zipped, zipped.open(ARCHIVE_MEMBER) as member:
+        with io.TextIOWrapper(member, encoding="utf-8-sig", newline="") as stream:
+            reader = csv.DictReader(stream, strict=True)
+            if not set(ARCHIVE_COLUMNS) <= set(reader.fieldnames or ()):
+                raise ValueError("The A-Z archive is missing a name or composition column")
+            for row in reader:
+                if None in row or any(row[column] is None for column in ARCHIVE_COLUMNS):
+                    raise ValueError(f"Unexpected row width in the A-Z archive at line {reader.line_num}")
+                yield tuple(row[column] for column in ARCHIVE_COLUMNS)
 
 
 def nppa_rows(path: Path):
@@ -40,7 +53,7 @@ def nppa_rows(path: Path):
             for word in words:
                 row = bisect_right(boundaries, (word["top"] + word["bottom"]) / 2) - 1
                 col = bisect_right(NPPA_COLUMNS, (word["x0"] + word["x1"]) / 2) - 1
-                if 0 <= row < len(boundaries) - 1 and 0 <= col < len(NPPA_COLUMNS) - 1:
+                if 0 <= row < len(boundaries) - 1 and col in (0, 2, 4):
                     cells[row, col].append(word["text"])
             for row in range(len(boundaries) - 1):
                 serial = " ".join(cells[row, 0])
@@ -49,11 +62,8 @@ def nppa_rows(path: Path):
                 if int(serial) != previous + 1:
                     raise ValueError(f"NPPA page {page.page_number}: unexpected gap or repeated serial at {serial}")
                 previous = int(serial)
-                maker, drug, description, brand, pack = (text(" ".join(cells[row, col])) for col in range(1, 6))
-                form = FORM.search(description)
-                dose = description[:form.start()].strip() if form else description
-                yield (brand, maker, drug, dose if DOSE.fullmatch(dose) else description,
-                       form[0] if form else "", pack, path.name, serial, page.page_number)
+                drug, brand = (text(" ".join(cells[row, col])) for col in (2, 4))
+                yield brand, drug, path.name, serial, page.page_number
 
 
 def nlem_rows(path: Path):
@@ -68,7 +78,7 @@ def nlem_rows(path: Path):
             for table in page.extract_tables():
                 for row in table:
                     if len(row) == 4 and NLEM_NUMBER.fullmatch(text(row[0])) and text(row[1]):
-                        yield (text(row[1]), text(row[3]), path.name, text(row[0]), page.page_number)
+                        yield (text(row[1]), path.name, text(row[0]), page.page_number)
     if not english:
         raise ValueError("NLEM English schedule was not found")
 
@@ -104,18 +114,14 @@ def main() -> None:
         if Path(given).name != given:
             parser.error("Use filenames inside the raw directory")
     if (archive := args.raw_dir / args.archive).is_file():
-        # Select one known member and never unpack arbitrary archive paths.
-        with ZipFile(archive) as zipped, zipped.open(ARCHIVE_MEMBER) as source:
-            with (args.raw_dir / ARCHIVE_MEMBER).open("wb") as destination:
-                shutil.copyfileobj(source, destination)
-        counts[ARCHIVE_MEMBER] = "extracted"
+        counts[ARCHIVE_MEMBER] = write_extract(args.raw_dir / ARCHIVE_MEMBER, ARCHIVE_COLUMNS, archive_rows(archive))
     if (nppa := args.raw_dir / args.nppa).is_file():
         counts["nppa-reviewed-layout.csv"] = write_extract(args.raw_dir / "nppa-reviewed-layout.csv",
-            ("Brand", "Manufacturer", "Composition", "Strength", "Form", "Pack", "Source file", "Serial", "Page"),
+            ("Brand", "Composition", "Source file", "Serial", "Page"),
             nppa_rows(nppa))
     if (nlem := args.raw_dir / args.nlem).is_file():
         counts["nlem-2022-layout.csv"] = write_extract(args.raw_dir / "nlem-2022-layout.csv",
-            ("Ingredient", "Strength", "Source file", "Section", "Page"), nlem_rows(nlem))
+            ("Ingredient", "Source file", "Section", "Page"), nlem_rows(nlem))
     if not counts:
         parser.error("No matching supplied documents found in the raw directory")
     print(json.dumps(counts))

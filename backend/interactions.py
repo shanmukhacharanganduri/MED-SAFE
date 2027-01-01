@@ -57,8 +57,21 @@ GENERIC_CLASS_TAIL = re.compile(r"\s+(?:agents?|drugs?|medications?)$")
 JOINED_PREFIX = re.compile(r"\b(non|anti)([a-z]{4,})\b")
 SEPARATED_PREFIX = re.compile(r"\b(non|anti) (?=[a-z]{4,}\b)")
 
+# Exact ingredient spellings verified against FDA references and NLEM 2022.
+# Provenance is listed in the README. Catalog display names stay as supplied.
+FDA_INGREDIENT_ALIASES = {
+    "lignocaine": "Lidocaine",
+    "adrenaline": "Epinephrine",
+    "tenofovir disproxil fumarate": "Tenofovir disoproxil fumarate",
+    "glucose": "Dextrose",
+}
+
 # The bundled catalog is read once when this serverless instance starts.
 drug_catalog = DrugCatalog()
+
+
+def fda_ingredient_name(name: str) -> str:
+    return FDA_INGREDIENT_ALIASES.get(drug_key(name), name)
 
 
 def clean_drug_name(name: str) -> str:
@@ -326,6 +339,9 @@ def class_aliases(class_name: str) -> set[str]:
 
 def mention_patterns(name: str, labels: tuple[Label, ...]) -> MentionPatterns:
     names = {normalized(name)}
+    fda_key = normalized(fda_ingredient_name(name))
+    names.add(fda_key)
+    names.update(alias for alias, canonical in FDA_INGREDIENT_ALIASES.items() if normalized(canonical) == fda_key)
     classes = {}
     for label in labels:
         names.update(normalized(value) for value in label.generic_names + label.brand_names)
@@ -421,7 +437,8 @@ async def check_labels(
     lookup_names = {}
     for name, ingredients in plans.items():
         for ingredient in (name,) if ingredients is None else ingredients:
-            lookup_names.setdefault(normalized(ingredient), ingredient)
+            fda_name = fda_ingredient_name(ingredient)
+            lookup_names.setdefault(normalized(fda_name), fda_name)
     async with openfda_client() as client:
         # Each distinct ingredient is fetched once in the same parallel response window.
         fetched = await asyncio.gather(*(lookup(client, name) for name in lookup_names.values()),
@@ -438,7 +455,8 @@ async def check_labels(
             missing.add(name)
             unknown.setdefault(drug_key(name), {"status": "drug_not_found", "name": name})
         for ingredient in (name,) if ingredients is None else ingredients:
-            key = normalized(ingredient)
+            fda_name = fda_ingredient_name(ingredient)
+            key = normalized(fda_name)
             result = results[key]
             if isinstance(result, OpenFDAUnavailable):
                 unavailable.add(name)
@@ -446,8 +464,8 @@ async def check_labels(
             if isinstance(result, BaseException):
                 raise result
             fetch_times.append(result.fetched_at)
-            mapped = ingredients is not None
-            labels = single_ingredient_labels(ingredient, result.labels) if mapped else result.labels
+            mapped = ingredients is not None or key != normalized(ingredient)
+            labels = single_ingredient_labels(fda_name, result.labels) if mapped else result.labels
             if not labels:
                 missing.add(name)
                 unknown.setdefault(drug_key(ingredient), {"status": "drug_not_found", "name": ingredient})

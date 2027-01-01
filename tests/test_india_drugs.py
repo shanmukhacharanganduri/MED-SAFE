@@ -276,6 +276,37 @@ class IndiaApiTests(unittest.TestCase):
         self.assertEqual(result["ingredientsA"], ["Fixture Alpha", "Fixture Beta"])
         self.assertEqual(result["verdict"], "ask_doctor")
 
+    def test_nlem_spelling_aliases_use_the_matching_fda_ingredients(self):
+        pairs = (
+            ("Lignocaine + Adrenaline", ["Lidocaine", "Epinephrine"]),
+            ("Tenofovir Disproxil Fumarate + Glucose", ["Tenofovir disoproxil fumarate", "Dextrose"]),
+        )
+        for combination, fda_names in pairs:
+            with self.subTest(combination=combination):
+                interactions.cache.clear()
+                self.calls.clear()
+                for name in fda_names:
+                    self.label(name)
+                self.label("Fixture Gamma", f"Monitor {combination.split(' + ')[0]} in this synthetic fixture.")
+                pair = self.check(combination, "Fixture Solo")["pairs"][0]
+                self.assertCountEqual(self.calls, [*fda_names, "Fixture Gamma"])
+                self.assertEqual(pair["ingredientsA"], combination.split(" + "))
+                self.assertEqual(pair["verdict"], "ask_doctor")
+
+    def test_explicit_alias_and_fda_name_share_one_ingredient(self):
+        self.label("Lidocaine")
+        pair = self.check("Lignocaine", "Lidocaine")["pairs"][0]
+        self.assertEqual(self.calls, ["Lidocaine"])
+        self.assertEqual((pair["status"], pair["verdict"]), ("same_ingredients", "cannot_check"))
+
+    def test_explicit_alias_still_requires_a_single_ingredient_label(self):
+        self.label("Lidocaine", substances=["Lidocaine", "Fixture Alpha"])
+        self.label("Fixture Gamma")
+        body = self.check("Lignocaine", "Fixture Solo")
+        self.assertCountEqual(self.calls, ["Lidocaine", "Fixture Gamma"])
+        self.assertEqual(body["pairs"][0]["verdict"], "cannot_check")
+        self.assertEqual(body["unknownDrugs"], [{"status": "drug_not_found", "name": "Lignocaine"}])
+
     def test_generic_combination_with_missing_ingredient_returns_grey(self):
         self.label("Fixture Alpha")
         self.label("Fixture Gamma")

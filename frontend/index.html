@@ -17,14 +17,18 @@
                 MedSafe
             </a>
             
-            <ul class="nav-links">
+            <input type="checkbox" id="mobileNavToggle" class="mobile-nav-toggle" aria-controls="homeNavLinks homeNavActions">
+            <label for="mobileNavToggle" class="mobile-nav-label btn btn-outline btn-sm">Menu</label>
+            <span class="mobile-nav-demo demo-pill-badge">Demo</span>
+
+            <ul id="homeNavLinks" class="nav-links">
                 <li><a href="#how-it-works">How It Works</a></li>
                 <li><a href="#about">About</a></li>
                 <li><a href="#features">Features</a></li>
-                <li><a href="#contact">Contact</a></li>
+                <li><a href="#get-started">Get started</a></li>
             </ul>
             
-            <div class="nav-actions profiles-nav-actions">
+            <div id="homeNavActions" class="nav-actions profiles-nav-actions">
                 <div id="activeProfileIndicator" class="active-profile-indicator hidden" aria-live="polite"></div>
                 <!-- REMOVED SIGN UP BUTTON -->
                 <a href="login.html" class="btn btn-primary">Login</a>
@@ -32,6 +36,7 @@
         </div>
     </nav>
 
+    <main>
     <!-- Hero Section -->
     <section class="hero">
         <div class="container">
@@ -61,19 +66,19 @@
                     <div class="medication-list">
                         <div class="med-item">
                             <span class="med-name">Lisinopril</span>
-                            <span class="med-status status-safe">Active</span>
+                            <span class="med-status status-active">Active</span>
                         </div>
                         <div class="med-item">
                             <span class="med-name">Metformin</span>
-                            <span class="med-status status-safe">Active</span>
+                            <span class="med-status status-active">Active</span>
                         </div>
                         <div class="med-item">
                             <span class="med-name">Atorvastatin</span>
-                            <span class="med-status status-warning">Active</span>
+                            <span class="med-status status-active">Active</span>
                         </div>
                         <div class="med-item">
                             <span class="med-name">Warfarin</span>
-                            <span class="med-status status-danger">Past</span>
+                            <span class="med-status status-past">Past</span>
                         </div>
                     </div>
                     <div class="card-footer">
@@ -178,7 +183,7 @@
     </section>
 
     <!-- CTA Section -->
-    <section class="cta">
+    <section class="cta" id="get-started">
         <div class="container">
             <div class="cta-content">
                 <h2>Start Your Medication List</h2>
@@ -190,6 +195,8 @@
             </div>
         </div>
     </section>
+
+    </main>
 
     <footer class="footer">
         <div class="footer-bottom">

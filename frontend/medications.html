@@ -12,7 +12,9 @@
     <nav id="navbar" aria-label="Main navigation">
         <div class="container nav-container">
             <a href="index.html" class="logo"><i class="fas fa-pills" aria-hidden="true"></i> MedSafe</a>
-            <div class="nav-actions profiles-nav-actions">
+            <input type="checkbox" id="mobileNavToggle" class="mobile-nav-toggle" aria-controls="medicationsNavActions">
+            <label for="mobileNavToggle" class="mobile-nav-label btn btn-outline btn-sm">Menu</label>
+            <div id="medicationsNavActions" class="nav-actions profiles-nav-actions">
                 <a href="medication.html" class="active-profile-switch">Check interactions</a>
                 <button id="logoutBtn" type="button" class="btn btn-outline btn-sm">Logout</button>
             </div>

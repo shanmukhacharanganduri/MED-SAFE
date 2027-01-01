@@ -1,5 +1,6 @@
 /* ---------------- FIREBASE ------------------- */
 import { BACKEND_URL } from "./config.js";
+import { INTERACTION_NOTES } from "./interaction-notes.js";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import {
     getAuth,
@@ -108,6 +109,7 @@ if (logoutBtn) {
         try {
             clearActiveProfile();
             clearDemoSession();
+            await auth.authStateReady();
             if (auth.currentUser) {
                 await signOut(auth);
             }
@@ -133,7 +135,6 @@ const labelDisclaimer = document.getElementById("labelCheckDisclaimer");
 const allergyNotice = document.getElementById("labelAllergyNotice");
 const MAX_CHECK_DRUGS = 6;
 let pendingLabelCheck = null;
-let fullLabelSession = null;
 let profileAllergies = [];
 let allergyLookupFailed = false;
 
@@ -265,8 +266,6 @@ function resetLabelResults() {
     if (!labelCheckBtn) return;
     pendingLabelCheck?.abort();
     pendingLabelCheck = null;
-    fullLabelSession?.abort();
-    fullLabelSession = null;
     labelCheckBtn.disabled = false;
     resultsList.textContent = "";
     resultsBox.classList.add("hidden");
@@ -276,136 +275,113 @@ function resetLabelResults() {
     setLabelMessage(labelError, "");
 }
 
-function verdictBanner(pair, prefix = "") {
-    const banner = resultText("div", prefix + pair.verdictText, "risk-badge label-verdict");
+function verdictBanner(pair, text) {
+    const banner = resultText("div", text, "risk-badge label-verdict");
     banner.dataset.verdict = pair.verdict;
     return banner;
 }
 
-function fullLabelLoader(names) {
-    const session = new AbortController();
-    fullLabelSession = session;
-    const requests = new Map();
-
-    async function load(id) {
-        const controller = new AbortController();
-        const abort = () => controller.abort();
-        session.signal.addEventListener("abort", abort, { once: true });
-        if (session.signal.aborted) abort();
-        const timeout = window.setTimeout(abort, 10000);
-        try {
-            const url = new URL(`${BACKEND_URL}/interactions/check`, window.location.origin);
-            url.searchParams.set("fullLabelId", id);
-            const response = await fetch(url, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ drugs: names }),
-                signal: controller.signal
-            });
-            const data = await response.json();
-            if (!response.ok || typeof data.text !== "string") throw new Error("Label text unavailable");
-            return data.text;
-        } finally {
-            window.clearTimeout(timeout);
-            session.signal.removeEventListener("abort", abort);
-        }
-    }
-
-    return (id) => {
-        if (!requests.has(id)) {
-            requests.set(id, load(id).catch((error) => {
-                requests.delete(id);
-                throw error;
-            }));
-        }
-        return requests.get(id);
-    };
-}
-
-function renderLabelExcerpt(excerpt, source, loadFullLabel) {
+function renderLabelExcerpt(excerpt, source) {
     const container = resultText("div", "", "label-excerpt");
     const quote = resultText("blockquote", "", "label-quote");
     const characters = Array.from(excerpt.text);
     const { matchStart, matchEnd } = excerpt;
-    const opener = excerpt.clippedStart ? "“…" : "“";
-    const closer = excerpt.clippedEnd ? "…”" : "”";
     if (Number.isInteger(matchStart) && Number.isInteger(matchEnd)) {
         quote.append(
-            resultText("span", opener + characters.slice(0, matchStart).join("")),
+            resultText("span", "“" + characters.slice(0, matchStart).join("")),
             resultText("mark", characters.slice(matchStart, matchEnd).join("")),
-            resultText("span", characters.slice(matchEnd).join("") + closer)
+            resultText("span", characters.slice(matchEnd).join("") + "”")
         );
     } else {
-        quote.textContent = opener + excerpt.text + closer;
+        quote.textContent = `“${excerpt.text}”`;
     }
-    if (excerpt.fromTable) container.append(resultText("small", "Table or list excerpt"));
-    container.append(quote, resultText("p", `${source} · ${excerpt.labelDrug}`, "disclaimer"));
-    if (!excerpt.labelTextId) return container;
-
-    const details = resultText("details", "", "label-details");
-    const status = resultText("p", "", "hidden");
-    status.setAttribute("role", "status");
-    const fullText = resultText("div", "", "label-quote");
-    details.append(resultText("summary", "Show full label text"), status, fullText);
-    let loading = false;
-    details.addEventListener("toggle", async () => {
-        if (!details.open || loading || fullText.textContent) return;
-        loading = true;
-        setLabelMessage(status, "Loading full label text…");
-        try {
-            fullText.textContent = await loadFullLabel(excerpt.labelTextId);
-            setLabelMessage(status, "");
-        } catch {
-            setLabelMessage(status, "Could not load the full label text. Close and reopen to try again.");
-        } finally {
-            loading = false;
-        }
-    });
-    container.append(details);
+    const classLabel = excerpt.matchType === "class" && excerpt.matchedClass
+        ? ` · Matched class: ${excerpt.matchedClass}`
+        : "";
+    container.append(quote, resultText("p", `${source} · ${excerpt.labelDrug}${classLabel}`, "disclaimer"));
     return container;
 }
 
-function renderLabelResults(data, names) {
-    const loadFullLabel = fullLabelLoader(names);
+const LABEL_MENTION_HEADLINE = "The FDA label mentions these together.";
+const PHARMACIST_ACTION = "Ask your doctor or pharmacist.";
+const RESULT_HEADLINES = {
+    do_not_combine: "Do not combine.",
+    ask_doctor: LABEL_MENTION_HEADLINE,
+    none_found: "No mention found in the FDA label text checked.",
+    cannot_check: "We couldn't check this combination."
+};
+
+function renderPairDetails(pair, note, unknownDrugs) {
+    const details = resultText("details", "", "label-details");
+    details.append(resultText("summary", "Details"));
+    if (note) {
+        const source = resultText("a", note.sourceLabel);
+        source.href = note.sourceUrl;
+        details.append(
+            resultText("p", note.effect),
+            resultText("p", `Warning signs: ${note.warningSigns}`),
+            source
+        );
+    } else if (pair.status === "label_mention" && pair.verdict === "do_not_combine") {
+        details.append(resultText("p", LABEL_MENTION_HEADLINE));
+    }
+    if (pair.message && !pair.missingIngredient) details.append(resultText("p", pair.message));
+    if (pair.status === "not_found_in_labels") {
+        details.append(resultText("p", pair.verdictText), resultText("p", pair.source, "disclaimer"));
+    }
+    if (pair.status === "label_mention") {
+        const labels = resultText("details", "", "label-details");
+        labels.append(resultText("summary", "Show FDA label text"));
+        const excerpts = pair.excerpts.filter(excerpt => !excerpt.fromTable && !excerpt.clippedStart && !excerpt.clippedEnd);
+        for (const excerpt of excerpts) labels.append(renderLabelExcerpt(excerpt, pair.source));
+        if (!excerpts.length) {
+            labels.append(resultText("p", "No complete matching sentence is available to display."));
+            if (pair.labelDrug?.length) {
+                labels.append(resultText("p", `${pair.source} · ${pair.labelDrug.slice(0, 3).join(", ")}`, "disclaimer"));
+            }
+        }
+        if (pair.moreExcerptsAvailable) {
+            const count = pair.moreExcerptsAvailable;
+            labels.append(resultText("p", `${count} more matching ${count === 1 ? "excerpt" : "excerpts"} found.`));
+        }
+        if (pair.flagged_contraindicated) {
+            labels.append(resultText("p", "The matching label text contains “contraindicated”. Read it in context."));
+        }
+        details.append(labels);
+    }
+    const names = [pair.drugA, pair.drugB, ...(pair.ingredientsA ?? []), ...(pair.ingredientsB ?? [])];
+    for (const drug of unknownDrugs) {
+        if (names.includes(drug.name)) details.append(resultText("p", `No matching FDA drug label was found for ${drug.name}.`));
+    }
+    for (const warning of pair.strengthWarnings ?? []) details.append(resultText("p", warning));
+    return details;
+}
+
+function renderLabelResults(data) {
     const priority = ["none_found", "cannot_check", "ask_doctor", "do_not_combine"];
     const topPair = data.pairs.reduce((highest, pair) =>
         priority.indexOf(pair.verdict) > priority.indexOf(highest?.verdict) ? pair : highest, null);
-    if (topPair) resultsList.append(verdictBanner(topPair, "Overall (most severe pair): "));
+    if (data.pairs.length > 1) {
+        resultsList.append(verdictBanner(topPair, "Overall (most severe pair): " + topPair.verdictText));
+    }
 
     for (const pair of data.pairs) {
+        const key = [pair.drugA, pair.drugB].map(name => cleanDrugName(name).toLowerCase()).sort().join("+");
+        const note = pair.status === "label_mention" ? INTERACTION_NOTES[key] : undefined;
+        let headline = RESULT_HEADLINES[pair.verdict];
+        if (pair.verdict === "ask_doctor" && note) headline = note.headline;
+        if (pair.status === "ingredient_list_incomplete") headline = pair.verdictText;
         const card = resultText("div", "", "interaction-card");
         card.dataset.verdict = pair.verdict;
-        card.append(resultText("h3", `${pair.drugA} + ${pair.drugB}`));
-        if (pair.verdictText) card.append(verdictBanner(pair));
-        if (pair.status === "label_mention") {
-            card.append(resultText("p", "Mention in label text"));
-            if (pair.keyPhrases?.length) {
-                const chips = resultText("div", "", "tag-chip-list label-mentions");
-                chips.append(resultText("strong", "Label mentions:"));
-                for (const phrase of pair.keyPhrases) chips.append(resultText("span", phrase, "tag-chip"));
-                card.append(chips);
-            }
-            for (const excerpt of pair.excerpts) {
-                card.append(renderLabelExcerpt(excerpt, pair.source, loadFullLabel));
-            }
-            if (pair.moreExcerptsAvailable) {
-                const count = pair.moreExcerptsAvailable;
-                card.append(resultText("p", `${count} more matching ${count === 1 ? "excerpt" : "excerpts"} found.`));
-            }
-            if (pair.flagged_contraindicated) {
-                card.append(resultText("p", "An excerpt contains “contraindicated”. Read the excerpt in context."));
-            }
-        } else if (pair.status === "not_found_in_labels") {
-            card.append(resultText("p", pair.message), resultText("p", pair.source, "disclaimer"));
-        }
-        resultsList.append(card);
-    }
-    for (const drug of data.unknownDrugs) {
-        const card = resultText("div", "", "interaction-card");
         card.append(
-            resultText("h3", drug.name),
-            resultText("p", "No matching FDA drug label was found for this name.")
+            resultText("h3", `${pair.drugA} + ${pair.drugB}`),
+            verdictBanner(pair, headline ?? pair.verdictText),
+            resultText("p", note?.action ?? PHARMACIST_ACTION)
         );
+        const sourceNote = pair.missingIngredient ? pair.message : pair.sourceNote;
+        if (sourceNote) card.append(resultText("small", sourceNote));
+        const details = renderPairDetails(pair, note, data.unknownDrugs);
+        if (details.childElementCount > 1) card.append(details);
         resultsList.append(card);
     }
     labelDisclaimer.classList.remove("hidden");
@@ -440,13 +416,13 @@ async function checkLabelInteractions() {
         const data = await response.json();
         if (pendingLabelCheck !== controller) return;
         if (!response.ok) {
-            if (Array.isArray(data.pairs)) renderLabelResults(data, names);
+            if (Array.isArray(data.pairs)) renderLabelResults(data);
             const message = typeof data.detail === "string" ? data.detail : "Could not check FDA drug labels. Try again.";
             setLabelMessage(labelError, message);
             labelRetry.classList.remove("hidden");
             return;
         }
-        renderLabelResults(data, names);
+        renderLabelResults(data);
     } catch {
         if (pendingLabelCheck !== controller) return;
         const message = controller.signal.aborted

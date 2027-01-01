@@ -7,6 +7,7 @@ import {
   getDocs,
   getDocsFromServer,
   getFirestore,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -61,11 +62,13 @@ let selectedColor = AVATAR_COLORS[0].hex;
 let allergiesList = [];
 let conditionsList = [];
 let lastFocusedElement = null;
+let profileLoad = 0;
 
 const loadingEl = document.getElementById("profilesLoading");
 const demoBannerEl = document.getElementById("demoModeBanner");
 const logoutBtnEl = document.getElementById("logoutBtn");
 const errorEl = document.getElementById("profilesError");
+const retryProfilesBtn = document.getElementById("retryProfilesBtn");
 const gridEl = document.getElementById("profilesGrid");
 const countBadgeEl = document.getElementById("profileCountBadge");
 const topAddBtn = document.getElementById("topAddProfileBtn");
@@ -102,6 +105,19 @@ const deleteConfirmText = document.getElementById("deleteConfirmText");
 const deleteProfileError = document.getElementById("deleteProfileError");
 const cancelDeleteBtn = document.getElementById("cancelDeleteBtn");
 const confirmDeleteBtn = document.getElementById("confirmDeleteBtn");
+const pageRegions = document.querySelectorAll("nav, main");
+
+function showDialog(dialog, focusTarget) {
+  for (const region of pageRegions) region.inert = true;
+  dialog.classList.remove("hidden");
+  focusTarget.focus();
+}
+
+function hideDialog(dialog) {
+  dialog.classList.add("hidden");
+  for (const region of pageRegions) region.inert = false;
+  if (lastFocusedElement instanceof HTMLElement) lastFocusedElement.focus();
+}
 
 function showPageError(message) {
   errorEl.textContent = message;
@@ -131,7 +147,7 @@ function getInitial(name) {
 
 function renderColorPicker() {
   colorPickerEl.textContent = "";
-  AVATAR_COLORS.forEach((preset) => {
+  AVATAR_COLORS.forEach((preset, index) => {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "avatar-color-swatch";
@@ -140,12 +156,21 @@ function renderColorPicker() {
     btn.setAttribute("aria-label", preset.label);
     const isSelected = selectedColor === preset.hex;
     btn.setAttribute("aria-checked", String(isSelected));
+    btn.tabIndex = isSelected ? 0 : -1;
     if (isSelected) {
       btn.classList.add("selected");
     }
     btn.addEventListener("click", () => {
       selectedColor = preset.hex;
       renderColorPicker();
+      colorPickerEl.children[index].focus();
+    });
+    btn.addEventListener("keydown", (event) => {
+      const direction = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+      if (!direction) return;
+      event.preventDefault();
+      const next = (index + direction + AVATAR_COLORS.length) % AVATAR_COLORS.length;
+      colorPickerEl.children[next].click();
     });
     colorPickerEl.appendChild(btn);
   });
@@ -278,16 +303,12 @@ function openProfileModal(mode, profile = null, options = {}) {
   redrawAllergies();
   redrawConditions();
 
-  profileModal.classList.remove("hidden");
-  nameInput.focus();
+  showDialog(profileModal, nameInput);
 }
 
 function closeProfileModal() {
-  profileModal.classList.add("hidden");
+  hideDialog(profileModal);
   editingProfileId = null;
-  if (lastFocusedElement instanceof HTMLElement) {
-    lastFocusedElement.focus();
-  }
 }
 
 function openDeleteModal(profile) {
@@ -296,17 +317,13 @@ function openDeleteModal(profile) {
   deleteProfileError.textContent = "";
   deleteProfileError.classList.add("hidden");
   deleteConfirmText.textContent = `Are you sure you want to delete "${profile.name}"? This profile and its data will be permanently removed.`;
-  deleteModal.classList.remove("hidden");
-  cancelDeleteBtn.focus();
+  showDialog(deleteModal, cancelDeleteBtn);
 }
 
 function closeDeleteModal() {
   if (confirmDeleteBtn.disabled) return;
-  deleteModal.classList.add("hidden");
+  hideDialog(deleteModal);
   deletingProfile = null;
-  if (lastFocusedElement instanceof HTMLElement) {
-    lastFocusedElement.focus();
-  }
 }
 
 function renderProfiles() {
@@ -434,9 +451,27 @@ function renderProfiles() {
   gridEl.appendChild(addCard);
 }
 
+function readProfilesFromServer(profileQuery) {
+  return new Promise((resolve, reject) => {
+    const timeout = window.setTimeout(() => finish(reject, new Error("Profile load timed out")), 10000);
+    const unsubscribe = onSnapshot(profileQuery, { includeMetadataChanges: true }, (snapshot) => {
+      if (!snapshot.metadata.fromCache) finish(resolve, snapshot);
+    }, (error) => finish(reject, error));
+    function finish(callback, result) {
+      window.clearTimeout(timeout);
+      unsubscribe();
+      callback(result);
+    }
+  });
+}
+
 async function loadProfiles(uid) {
+  const load = ++profileLoad;
   loadingEl.classList.remove("hidden");
   gridEl.classList.add("hidden");
+  topAddBtn.disabled = true;
+  manageBtn.disabled = true;
+  retryProfilesBtn.classList.add("hidden");
   clearPageError();
 
   try {
@@ -445,7 +480,8 @@ async function loadProfiles(uid) {
     } else {
       const profilesRef = collection(db, "users", uid, "profiles");
       const q = query(profilesRef, orderBy("createdAt", "asc"));
-      const snapshot = await getDocs(q);
+      const snapshot = await readProfilesFromServer(q);
+      if (load !== profileLoad) return;
 
       profiles = snapshot.docs.map((docSnap) => ({
         id: docSnap.id,
@@ -467,17 +503,17 @@ async function loadProfiles(uid) {
 
     loadingEl.classList.add("hidden");
     gridEl.classList.remove("hidden");
+    manageBtn.disabled = false;
     renderProfiles();
 
     if (profiles.length === 0) {
       openProfileModal("add", null, { defaultRelationship: "Myself" });
     }
   } catch (err) {
-    console.error("Failed to load profiles:", err);
+    if (load !== profileLoad) return;
     loadingEl.classList.add("hidden");
-    gridEl.classList.remove("hidden");
-    const code = err && err.code ? ` (${err.code})` : "";
-    showPageError(`Could not load profiles${code}. Please refresh or try again.`);
+    showPageError("We couldn't load your profiles. Check your internet connection and try again.");
+    retryProfilesBtn.classList.remove("hidden");
   }
 }
 
@@ -705,6 +741,10 @@ manageBtn.addEventListener("click", () => {
   renderProfiles();
 });
 
+retryProfilesBtn.addEventListener("click", () => {
+  if (currentUser || isDemoMode) loadProfiles(currentUser?.uid);
+});
+
 notesInput.addEventListener("input", () => {
   notesCharCount.textContent = String(notesInput.value.length);
 });
@@ -726,11 +766,23 @@ deleteModal.addEventListener("click", (event) => {
 });
 
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape") return;
-  if (!deleteModal.classList.contains("hidden")) {
-    closeDeleteModal();
-  } else if (!profileModal.classList.contains("hidden")) {
-    closeProfileModal();
+  const dialog = [deleteModal, profileModal].find((element) => !element.classList.contains("hidden"));
+  if (!dialog) return;
+  if (event.key === "Escape") {
+    if (dialog === deleteModal) closeDeleteModal();
+    else closeProfileModal();
+  } else if (event.key === "Tab") {
+    const controls = [...dialog.querySelectorAll("button, input, select, textarea")]
+      .filter((control) => !control.disabled && control.tabIndex >= 0 && control.getClientRects().length);
+    const first = controls[0];
+    const last = controls.at(-1);
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
   }
 });
 

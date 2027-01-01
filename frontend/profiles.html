@@ -22,7 +22,11 @@
                 MedSafe
             </a>
 
-            <div class="nav-actions profiles-nav-actions">
+            <input type="checkbox" id="mobileNavToggle" class="mobile-nav-toggle" aria-controls="profileNavActions" />
+            <label for="mobileNavToggle" class="mobile-nav-label btn btn-outline btn-sm">Menu</label>
+            <span class="mobile-nav-demo demo-pill-badge">Demo</span>
+
+            <div id="profileNavActions" class="nav-actions profiles-nav-actions">
                 <a href="medications.html" class="active-profile-switch">Medications</a>
                 <div
                     id="activeProfileIndicator"
@@ -51,6 +55,7 @@
                         id="topAddProfileBtn"
                         type="button"
                         class="btn btn-primary"
+                        disabled
                     >
                         <i class="fas fa-plus" aria-hidden="true"></i>
                         <span>Add profile</span>
@@ -60,6 +65,7 @@
                         type="button"
                         class="btn btn-outline"
                         aria-pressed="false"
+                        disabled
                     >
                         <i class="fas fa-sliders-h" aria-hidden="true"></i>
                         <span id="manageProfilesBtnText">Manage profiles</span>
@@ -80,6 +86,7 @@
             </div>
 
             <div id="profilesError" class="profiles-error-box hidden" role="alert"></div>
+            <button id="retryProfilesBtn" type="button" class="btn btn-outline btn-sm hidden">Try again</button>
 
             <section aria-label="Family member profiles">
                 <div id="profilesGrid" class="profiles-grid hidden"></div>

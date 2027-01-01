@@ -15,7 +15,7 @@ from api.index import app
 from backend import interactions
 from backend.drug_catalog import DATA_PATH, DrugCatalog
 from scripts.coverage_report import report
-from scripts.import_drugs import build_catalog
+from scripts.import_drugs import MAPPING_PATH, build_catalog
 
 FIXTURE = Path(__file__).parent / "fixtures" / "synthetic-india-import.csv"
 MAPPING = """sources:
@@ -36,6 +36,16 @@ MAPPING = """sources:
 """
 
 
+def write_az_audit(raw, rows):
+    qa = raw / "qa"
+    qa.mkdir(exist_ok=True)
+    with (qa / "az-composition-screen.csv").open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(("archive_line", "brand", "pack", "source_composition",
+                         "three_name_parts", "three_strengths_in_name", "pack_signal"))
+        writer.writerows(rows)
+
+
 class ImportTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
@@ -50,6 +60,70 @@ class ImportTests(unittest.TestCase):
         self.mapping.write_text(MAPPING.format(confidence=confidence), encoding="utf-8")
         stats = build_catalog(self.raw, self.mapping, self.output, self.rejects, include_unverified)
         return DrugCatalog(self.output), stats
+
+    def test_az_only_flags_rows_supported_by_the_audit_or_a_verified_product_label(self):
+        az = self.raw / "A_Z_medicines_dataset_of_India.csv"
+        az.write_text("name,short_composition1,short_composition2\n"
+                      "Fixture Brand 4mg/1g/2mg Tablet,Fixture Alpha (4mg),Fixture Beta (1g)\n"
+                      "Fixture Gold Tablet,Fixture Alpha (4mg),Fixture Beta (1g)\n"
+                      "Fixture + + Cream,Fixture Alpha (4mg),Fixture Beta (1g)\n"
+                      "Ecosprin Gold 20 Capsule,Aspirin (75mg),Atorvastatin (20mg)\n", encoding="utf-8")
+        write_az_audit(self.raw, [
+            (2, "Fixture Brand 4mg/1g/2mg Tablet", "", "Fixture Alpha (4mg)+Fixture Beta (1g)", False, True, False),
+            (3, "Fixture Gold Tablet", "", "Wrong Ingredient+Fixture Beta (1g)", False, True, False),
+            (4, "Fixture + + Cream", "", "Fixture Alpha (4mg)+Fixture Beta (1g)", True, False, False),
+        ])
+        stats = build_catalog(self.raw, MAPPING_PATH, self.output, self.rejects, include_unverified=True)
+        self.assertEqual(stats["sources"]["A-Z Medicines dataset"], 4)
+        catalog = DrugCatalog(self.output)
+        audited = catalog.resolve_details("Fixture Brand 4mg/1g/2mg Tablet")
+        self.assertEqual(audited.ingredients, ("Fixture Alpha", "Fixture Beta"))
+        self.assertTrue(audited.incomplete)
+        ecosprin = catalog.search("Ecosprin Gold 20 Capsule", 1)[0]
+        self.assertEqual(ecosprin["ingredients"], ["Aspirin", "Atorvastatin"])
+        self.assertTrue(ecosprin["ingredientListIncomplete"])
+        for brand in ("Fixture Gold Tablet", "Fixture + + Cream"):
+            match = catalog.resolve_details(brand)
+            self.assertEqual(match.ingredients, ("Fixture Alpha", "Fixture Beta"))
+            self.assertFalse(match.incomplete)
+            self.assertNotIn("ingredientListIncomplete", catalog.search(brand, 1)[0])
+        self.assertEqual(report(catalog)["brands_with_resolved_ingredient"], 2)
+
+    def test_exact_slash_alias_recovers_a_combination_without_splitting_an_ingredient(self):
+        az = self.raw / "A_Z_medicines_dataset_of_India.csv"
+        az.write_text("name,short_composition1,short_composition2\n"
+                      "Fixture Brand,Paracetamol/Acetaminophen (325mg),Tramadol (37.5mg)\n"
+                      "Fixture Ambiguous,Fixture Alpha/Fixture Beta (100mg),\n", encoding="utf-8")
+        stats = build_catalog(self.raw, MAPPING_PATH, self.output, self.rejects, include_unverified=True)
+        self.assertEqual(stats["sources"].get("A-Z Medicines dataset"), 1)
+        results = DrugCatalog(self.output).search("Fixture Brand", 10)
+        brand = next(row for row in results if row["type"] == "brand")
+        self.assertEqual(brand["ingredients"], ["Paracetamol", "Tramadol"])
+        self.assertIn("Fixture Ambiguous", self.rejects.read_text(encoding="utf-8"))
+
+    def test_nlem_footnotes_and_cotrimoxazole_components(self):
+        nlem = self.raw / "nlem-fixture.csv"
+        nlem.write_text("Ingredient,Source file,Section\n"
+                        "Doxycycline**#,fixture,6.10.2.1\n"
+                        "Mefloquine#,fixture,6.10.2.2\n"
+                        "Co-trimoxazole* [Sulphamethoxazole (A) + Trimethoprim (B)]****,fixture,6.9.3.2\n",
+                        encoding="utf-8")
+        stats = build_catalog(self.raw, MAPPING_PATH, self.output, self.rejects)
+        self.assertEqual(stats["sources"].get("NLEM 2022"), 3)
+        with closing(sqlite3.connect(self.output)) as db:
+            names = {row[0] for row in db.execute("SELECT name_display FROM ingredients")}
+        self.assertEqual(names, {"Doxycycline", "Mefloquine", "Sulphamethoxazole", "Trimethoprim"})
+
+    def test_suspect_source_strength_is_flagged_without_storing_a_correction(self):
+        az = self.raw / "A_Z_medicines_dataset_of_India.csv"
+        az.write_text("name,short_composition1,short_composition2\n"
+                      "Fixture Injection,Piperacillin (4mg),Tazobactum (0.5gm)\n", encoding="utf-8")
+        build_catalog(self.raw, MAPPING_PATH, self.output, self.rejects, include_unverified=True)
+        result = DrugCatalog(self.output).search("Fixture Injection", 1)[0]
+        self.assertIn("Piperacillin (4mg)", result["suspectStrength"])
+        self.assertEqual(result["strength"], "")
+        with closing(sqlite3.connect(self.output)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(strength_value) FROM brand_ingredients").fetchone()[0], 0)
 
     def test_csv_build_splits_strengths_and_preserves_provenance(self):
         catalog, stats = self.build()
@@ -242,6 +316,61 @@ class IndiaApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
+    def preview_az(self):
+        root = self.catalog.path.parent
+        (root / "A_Z_medicines_dataset_of_India.csv").write_text(
+            "name,short_composition1,short_composition2\n"
+            "Fixture Brand 4mg/1g/2mg Tablet,Fixture Alpha (4mg),Fixture Beta (1g)\n"
+            "Ultracet Tablet,Paracetamol/Acetaminophen (325mg),Tramadol (37.5mg)\n"
+            "Fixture Duo Tablet,Fixture Alpha (4mg),Fixture Beta (1g)\n",
+            encoding="utf-8")
+        write_az_audit(root, [
+            (2, "Fixture Brand 4mg/1g/2mg Tablet", "", "Fixture Alpha (4mg)+Fixture Beta (1g)", False, True, False),
+        ])
+        build_catalog(root, MAPPING_PATH, self.catalog.path, root / "rejects.csv", include_unverified=True)
+
+    def test_incomplete_brand_shows_warnings_from_both_available_components(self):
+        self.preview_az()
+        self.label("Fixture Alpha")
+        self.label("Fixture Beta", "Monitor Fixture Other when combining these medicines.")
+        self.label("Fixture Other", "Fixture Alpha is contraindicated.")
+        pair = self.check("Fixture Brand 4mg/1g/2mg Tablet", "Fixture Other")["pairs"][0]
+        self.assertEqual((pair["status"], pair["verdict"]), ("label_mention", "do_not_combine"))
+        self.assertTrue(pair["missingIngredient"])
+        self.assertCountEqual(pair["ingredientsA"], ["Fixture Alpha", "Fixture Beta"])
+        self.assertCountEqual(pair["labelDrug"], ["Fixture Beta", "Fixture Other"])
+        self.assertCountEqual(self.calls, ["Fixture Alpha", "Fixture Beta", "Fixture Other"])
+
+    def test_incomplete_brand_without_a_mention_has_an_explicit_partial_check_verdict(self):
+        self.preview_az()
+        for name in ("Fixture Alpha", "Fixture Beta", "Fixture Other"):
+            self.label(name)
+        pair = self.check("Fixture Brand 4mg/1g/2mg Tablet", "Fixture Other")["pairs"][0]
+        self.assertEqual((pair["status"], pair["verdict"]), ("ingredient_list_incomplete", "cannot_check"))
+        self.assertEqual(pair["verdictText"], "Couldn't fully check")
+        self.assertTrue(pair["missingIngredient"])
+        self.assertNotIn("safe", pair["verdictText"].lower())
+
+    def test_other_az_brands_get_only_the_source_note_and_the_normal_verdict(self):
+        self.preview_az()
+        for name in ("Fixture Alpha", "Fixture Beta", "Acetaminophen", "Tramadol", "Fixture Other"):
+            self.label(name)
+        self.label("Tramadol", "Monitor Fixture Other.")
+        ultracet = self.check("Ultracet Tablet", "Fixture Other")["pairs"][0]
+        duo = self.check("Fixture Duo Tablet", "Fixture Other")["pairs"][0]
+        self.assertEqual(ultracet["verdict"], "ask_doctor")
+        self.assertEqual(duo["verdict"], "none_found")
+        for pair in (ultracet, duo):
+            self.assertNotIn("missingIngredient", pair)
+            self.assertEqual(pair["sourceNote"], "Source may omit ingredients. Check the pack.")
+
+    def test_reviewed_combination_name_and_exact_slash_alias_use_fda_ingredient_names(self):
+        for ingredient in ("Sulfamethoxazole", "Trimethoprim", "Acetaminophen"):
+            self.label(ingredient)
+        pair = self.check("Co-trimoxazole", "Paracetamol/Acetaminophen")["pairs"][0]
+        self.assertEqual(pair["status"], "not_found_in_labels")
+        self.assertCountEqual(self.calls, ["Sulfamethoxazole", "Trimethoprim", "Acetaminophen"])
+
     def test_search_ranks_brands_before_ingredients_with_required_metadata(self):
         response = self.client.get("/api/drugs/search", params={"q": "fixture"})
         self.assertEqual(response.status_code, 200)
@@ -333,7 +462,8 @@ class IndiaApiTests(unittest.TestCase):
             for index in range(12):
                 duplicate_id = db.execute("""
                     INSERT INTO brands SELECT NULL, brand_name, brand_normalized, manufacturer, form,
-                    strength_text, pack, source, source_file, imported_on, verified_by, verified_on, confidence
+                    strength_text, pack, source, source_file, imported_on, verified_by, verified_on, confidence,
+                    missing_ingredient_evidence, suspect_strength
                     FROM brands WHERE id = ?
                 """, (duo_id,)).lastrowid
                 db.execute("INSERT INTO brand_names VALUES (?, ?)", ("fixture duo", duplicate_id))

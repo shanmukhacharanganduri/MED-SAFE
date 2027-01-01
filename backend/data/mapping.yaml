@@ -50,6 +50,20 @@ sources:
     files: ["A_Z_medicines_dataset_of_India.csv"]
     confidence: unverified
     names_only: true
+    missing_ingredient_reviews:
+      # Exact presentations verified against the cited product or price notice.
+      - source: https://www.nppa.gov.in/storage/uploads/tender/retail-price-12-13-06-2026.pdf#page=9
+        listed_ingredients: [Aspirin, Atorvastatin]
+        brands: [Atchol Gold 20 Capsule, Ecosprin Gold 20 Capsule, Storva Gold 20 Capsule]
+      - source: https://www.nppa.gov.in/storage/uploads/tender/18-mereged-16-07-2026.pdf#page=17
+        listed_ingredients: [Aspirin, Atorvastatin]
+        brands: [Atorva Gold 20 Capsule]
+      - source: https://www.alkemlabs.com/pdf/adverse/Rosukem%20Gold.pdf#page=1
+        listed_ingredients: [Aspirin, Rosuvastatin]
+        brands: [Rosukem Gold 10 Capsule]
+      - source: https://alkemlabs.com/our-offerings/rx-products
+        listed_ingredients: [Aspirin, Rosuvastatin]
+        brands: [Jupiros Gold 10 Capsule, Jupiros Gold 20 Capsule]
     columns:
       brand: name
       composition: [short_composition1, short_composition2]

@@ -19,7 +19,7 @@ import yaml
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from backend.drug_catalog import CONFIDENCE, DATA_PATH, drug_key
+from backend.drug_catalog import AZ_SOURCE, CONFIDENCE, DATA_PATH, drug_key
 
 RAW_DIR = DATA_PATH.parent / "raw"
 MAPPING_PATH = DATA_PATH.with_name("mapping.yaml")
@@ -32,6 +32,12 @@ NAME = re.compile(r"[\w\s.'’()\-‐‑–—]+")
 AMBIGUOUS = re.compile(r"\band\b|\s\d+(?:[.,]\d+)?(?:\s|$)", re.I)
 MISSING = {"na", "n/a", "none", "unknown", "not available", "not specified"}
 NLEM_COMPONENT_MARKER = re.compile(r"\s*\([a-z]\)$", re.I)
+NLEM_COTRIMOXAZOLE = re.compile(
+    r"co-trimoxazole\s*\[(sulphamethoxazole\s*\(a\)\s*\+\s*trimethoprim\s*\(b\))\]", re.I
+)
+PARACETAMOL_SLASH_ALIAS = re.compile(r"paracetamol\s*/\s*acetaminophen", re.I)
+SUSPECT_PIPERACILLIN = re.compile(r"\bpiperacillin\s*\(\s*4\s*mg\s*\)", re.I)
+AZ_AUDIT = Path("qa") / "az-composition-screen.csv"
 LOOKUP_COLUMNS = {"brand", "composition", "aliases", "source_file", "source_row", "verified_by", "verified_on"}
 GRAM_UNITS = {"gm": "g", "gms": "g"}
 
@@ -66,6 +72,10 @@ def text(value: object) -> str:
 def composition_parts(composition: str, separator: str, component_markers: bool = False,
                       names_only: bool = False, extra_separators: tuple[str, ...] = ()) -> list[Component]:
     ingredients = {}
+    if component_markers:
+        composition = composition.replace("*", "").replace("#", "").strip()
+        if match := NLEM_COTRIMOXAZOLE.fullmatch(composition):
+            composition = match[1]
     if extra_separators:
         separators = "|".join(map(re.escape, (separator, *extra_separators)))
         parts = re.split(separators, composition)
@@ -82,6 +92,11 @@ def composition_parts(composition: str, separator: str, component_markers: bool 
             name = before.strip()
         else:
             name = part[:amount.start()].strip() if amount else part
+        # The A-Z names-only source also uses "(NA)" after this exact alias.
+        if PARACETAMOL_SLASH_ALIAS.fullmatch(name) or (
+            names_only and PARACETAMOL_SLASH_ALIAS.fullmatch(name.removesuffix("(NA)").strip())
+        ):
+            name = "Paracetamol"
         if (not 2 <= len(name) <= 120 or not NAME.fullmatch(name) or not any(char.isalpha() for char in name)
                 or AMBIGUOUS.search(name) or drug_key(name) in MISSING
                 or re.search(r"\(\s*\d", name) or name.endswith("-") or name.count("(") != name.count(")")):
@@ -163,6 +178,21 @@ def import_row(values: dict[str, str], spec: dict) -> tuple[list[Component], lis
     return components, aliases
 
 
+def az_audit_rows(path: Path) -> dict[tuple[str, str], str]:
+    evidence = {}
+    if not path.is_file():
+        return evidence
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        for row in csv.DictReader(stream):
+            brand = text(row["brand"])
+            parts = brand.split("+")
+            named_components = (row["three_name_parts"] == "True" and len(parts) >= 3
+                                and all(any(char.isalpha() for char in part) for part in parts))
+            if named_components or row["three_strengths_in_name"] == "True":
+                evidence[(drug_key(brand), text(row["source_composition"]))] = f"{path.name}, archive line {row['archive_line']}"
+    return evidence
+
+
 class CatalogWriter:
     def __init__(self, db: sqlite3.Connection):
         self.db = db
@@ -172,7 +202,7 @@ class CatalogWriter:
         self.imported_on = datetime.now(timezone.utc).date().isoformat()
 
     def write(self, values: dict[str, str], components: list[Component], aliases: list[str],
-              source: str, source_file: str, confidence: str) -> None:
+              source: str, source_file: str, confidence: str, missing_evidence: str = "") -> None:
         brand = values.get("brand", "")
         form = values.get("form", "")
         strengths = [component.strength_text for component in components]
@@ -207,10 +237,13 @@ class CatalogWriter:
         if not brand:
             return
         key = drug_key(brand)
+        suspect = SUSPECT_PIPERACILLIN.search(values["composition"]) if source == AZ_SOURCE else None
         brand_id = self.db.execute("""INSERT INTO brands
             (brand_name, brand_normalized, manufacturer, form, strength_text, pack, source, source_file,
-             imported_on, verified_by, verified_on, confidence) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (brand, key, values.get("manufacturer", ""), form, strength_text, values.get("pack", ""), *provenance)).lastrowid
+             imported_on, verified_by, verified_on, confidence, missing_ingredient_evidence, suspect_strength)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (brand, key, values.get("manufacturer", ""), form, strength_text, values.get("pack", ""), *provenance,
+             missing_evidence, suspect[0] if suspect else "")).lastrowid
         self.db.executemany("INSERT INTO brand_ingredients VALUES (?, ?, ?, ?)",
                             ((brand_id, *ingredient) for ingredient in linked))
         for name in {key, *map(drug_key, aliases)}:
@@ -247,6 +280,12 @@ def import_files(raw_dir: Path, sources: dict, rejects: Path, include_unverified
     rejected = 0
     excluded = 0
     sources_written = {}
+    az_audit = az_audit_rows(raw_dir / AZ_AUDIT) if include_unverified else {}
+    reviewed = {
+        (drug_key(brand), frozenset(map(drug_key, review["listed_ingredients"]))): review["source"]
+        for review in sources.get(AZ_SOURCE, {}).get("missing_ingredient_reviews", ())
+        for brand in review["brands"]
+    }
     with rejects.open("w", encoding="utf-8", newline="") as stream:
         writer = csv.writer(stream)
         writer.writerow(REJECT_COLUMNS)
@@ -281,7 +320,15 @@ def import_files(raw_dir: Path, sources: dict, rejects: Path, include_unverified
                         reject(source, path.name, str(number), values.get("brand", ""),
                                values.get("composition", ""), str(error))
                         continue
-                    catalog.write(values, components, aliases, source, values.get("source_file") or path.name, confidence)
+                    missing_evidence = ""
+                    if source == AZ_SOURCE and len(components) == 2:
+                        brand_key = drug_key(values["brand"])
+                        formula = frozenset(drug_key(component.name) for component in components)
+                        missing_evidence = reviewed.get((brand_key, formula)) or az_audit.get(
+                            (brand_key, values["composition"]), ""
+                        )
+                    catalog.write(values, components, aliases, source, values.get("source_file") or path.name,
+                                  confidence, missing_evidence)
                     rows += 1
                     sources_written[source] = sources_written.get(source, 0) + 1
             except (ValueError, KeyError, OSError, csv.Error, BadZipFile) as error:

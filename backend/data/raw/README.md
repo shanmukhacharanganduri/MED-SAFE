@@ -28,6 +28,8 @@ python -m scripts.import_drugs --include-unverified --output backend/data/raw/in
 python -m scripts.coverage_report --data backend/data/raw/india-preview.sqlite --rejects backend/data/raw/preview-rejects.csv
 ```
 
+Keep the existing `qa/az-composition-screen.csv` next to the A–Z extract to carry forward the audit flags. The importer requires an exact product name and source composition match against the CSV. It also applies source-cited reviews for exact Gold presentations listed in the mapping. These checks flag source omissions without adding ingredients to the catalog. Rebuild older previews to replace their blanket flags.
+
 ## Redeploy to med-safe-one
 
 Check redistribution permission for each source before packaging the database. Put only cleared CSV/XLSX inputs in a separate local directory, then build `backend/data/drugs.sqlite` with `python -m scripts.import_drugs --raw-dir <cleared-source-directory>`. Use the default confidence filter. A Git checkout without the ignored database continues to use openFDA.

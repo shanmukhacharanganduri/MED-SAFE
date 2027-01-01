@@ -11,7 +11,7 @@ from pathlib import Path
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from backend.drug_catalog import CONFIDENCE, DATA_PATH, DrugCatalog, drug_key
+from backend.drug_catalog import CONFIDENCE, DATA_PATH, DrugCatalog, drug_key, incomplete_row
 
 
 def report(catalog: DrugCatalog, names: Iterable[str] = (), rejected_names: Iterable[str] = ()) -> dict:
@@ -23,19 +23,21 @@ def report(catalog: DrugCatalog, names: Iterable[str] = (), rejected_names: Iter
         with closing(catalog.connect()) as db:
             ingredient_count = db.execute("SELECT COUNT(*) FROM ingredients").fetchone()[0]
             records = db.execute("""
-                SELECT b.brand_normalized, b.id, b.confidence, bi.ingredient_id
+                SELECT b.*, bi.ingredient_id
                 FROM brands b LEFT JOIN brand_ingredients bi ON bi.brand_id = b.id
                 ORDER BY b.brand_normalized, b.id, bi.ingredient_id
             """)
             for key, entries in groupby(records, key=lambda row: row["brand_normalized"]):
                 formulas = set()
                 levels = set()
+                complete = True
                 for _, product in groupby(entries, key=lambda row: row["id"]):
                     rows = list(product)
                     levels.add(rows[0]["confidence"])
+                    complete = complete and not incomplete_row(rows[0])
                     formulas.add(tuple(row["ingredient_id"] for row in rows if row["ingredient_id"] is not None))
                 by_confidence[max(levels, key=CONFIDENCE.__getitem__)] += 1
-                if len(formulas) == 1 and next(iter(formulas)):
+                if complete and len(formulas) == 1 and next(iter(formulas)):
                     usable.add(key)
                 else:
                     unresolved[key] += 1
@@ -43,7 +45,11 @@ def report(catalog: DrugCatalog, names: Iterable[str] = (), rejected_names: Iter
         if (key := drug_key(value)) and key not in usable:
             unresolved[key] += 1
     counts = Counter(key for name in names if (key := drug_key(name)))
-    unresolved_queries = {key: count for key, count in counts.items() if not catalog.resolve(key)}
+    unresolved_queries = {}
+    for key, count in counts.items():
+        match = catalog.resolve_details(key)
+        if not match.ingredients or match.incomplete:
+            unresolved_queries[key] = count
     unresolved.update(unresolved_queries)
     total_brands = sum(by_confidence.values())
     checked = sum(counts.values())

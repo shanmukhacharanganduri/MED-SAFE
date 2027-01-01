@@ -20,7 +20,9 @@ CREATE TABLE brands (
     imported_on TEXT NOT NULL,
     verified_by TEXT,
     verified_on TEXT,
-    confidence TEXT NOT NULL CHECK (confidence IN ('official', 'verified', 'unverified'))
+    confidence TEXT NOT NULL CHECK (confidence IN ('official', 'verified', 'unverified')),
+    missing_ingredient_evidence TEXT NOT NULL DEFAULT '',
+    suspect_strength TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX brands_by_name ON brands (brand_normalized);
 

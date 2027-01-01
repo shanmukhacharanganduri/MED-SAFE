@@ -64,13 +64,16 @@ Vercel packaging after redistribution permissions are verified.
 
 - The India catalog stores names, ingredient combinations, and provenance. The names-only import leaves strength and unit fields empty. Rejected records are logged with source, row, and reason in `backend/data/raw/rejects.csv` and `backend/data/raw/preview-rejects.csv`.
 - Type separately named ingredients joined by `+` to check a combination. The checker verifies ingredient matches with exact names or reviewed aliases. Ambiguous names and ingredients without a usable openFDA label can leave a result grey, including when only a multi-ingredient label is available. [openFDA drug labeling overview](https://open.fda.gov/apis/drug/label/).
-- The supplied data stays local by default. A deployment without a bundled catalog uses openFDA. The A–Z preview has unverified source confidence and a separate database.
+- The supplied data stays local by default. A deployment without a bundled catalog uses openFDA. The A–Z preview checks the ingredients listed for each product. Audit evidence or a verified exact product label can flag a missing ingredient. A flagged pair still shows any FDA label warnings found for its listed ingredients. If it has no warning, the result reads “Couldn't fully check.” Other A–Z results show a reminder to check the pack.
+- The names-only preview flags the source text `Piperacillin (4mg)` for review. It leaves the reported amount untouched and does not store it as a structured strength.
 
 ### Exact FDA lookup aliases
 
 - Lignocaine is looked up as lidocaine, and adrenaline as epinephrine. [FDA drug review](https://www.accessdata.fda.gov/drugsatfda_docs/nda/2004/021486s000_PharmR.pdf#page=8).
 - The supplied spelling `Tenofovir Disproxil Fumarate` is looked up as tenofovir disoproxil fumarate. [CDSCO NLEM 2022 report](https://cdsco.mohfw.gov.in/opencms/resources/UploadCDSCOWeb/2018/UploadPublic_NoticesFiles/reportnlem2022.pdf).
 - Glucose is looked up as dextrose for label matching. [FDA substance record](https://precision.fda.gov/uniisearch/srs/unii/5sl0g7r0ok).
+- Paracetamol and the source spelling `Paracetamol/Acetaminophen` refer to one ingredient, looked up as acetaminophen. [FDA acetaminophen reference](https://www.fda.gov/drugs/safe-use-over-counter-pain-relievers-and-fever-reducers/acetaminophen).
+- Co-trimoxazole resolves to sulphamethoxazole and trimethoprim. FDA lookup uses the spelling sulfamethoxazole. [NLEM 2022, sections 6.2.2.6 and 6.9.3.2](https://cdsco.mohfw.gov.in/opencms/resources/UploadCDSCOWeb/2018/UploadPublic_NoticesFiles/reportnlem2022.pdf), [WHO product information](https://extranet.who.int/prequal/sites/default/files/whopar_files/HA736Part3v1.pdf).
 
 ## After deploying
 

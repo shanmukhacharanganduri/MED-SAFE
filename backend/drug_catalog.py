@@ -1,13 +1,16 @@
 import sqlite3
 import unicodedata
 from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from .excerpts import normalized
 
 DATA_PATH = Path(__file__).with_name("data") / "drugs.sqlite"
 CONFIDENCE = {"unverified": 0, "official": 1, "verified": 2}
+AZ_SOURCE = "A-Z Medicines dataset"
+AZ_SOURCE_NOTE = "Source may omit ingredients. Check the pack."
 
 
 class SearchResult(TypedDict):
@@ -18,6 +21,21 @@ class SearchResult(TypedDict):
     form: str
     source: str
     confidence: str
+    ingredientListIncomplete: NotRequired[bool]
+    suspectStrength: NotRequired[str]
+    sourceNote: NotRequired[str]
+
+
+@dataclass(frozen=True)
+class CatalogMatch:
+    ingredients: tuple[str, ...] | None
+    incomplete: bool = False
+    suspect_strengths: tuple[str, ...] = ()
+    az_source: bool = False
+
+
+def incomplete_row(row: sqlite3.Row) -> bool:
+    return "missing_ingredient_evidence" in row.keys() and bool(row["missing_ingredient_evidence"])
 
 
 def drug_key(value: str) -> str:
@@ -56,26 +74,39 @@ class DrugCatalog:
         return connection
 
     def resolve(self, name: str) -> tuple[str, ...] | None:
-        """None permits FDA fallback. An empty tuple means conflicting local matches."""
+        """None permits FDA fallback. An empty tuple means an unusable local match."""
+        return self.resolve_details(name).ingredients
+
+    def resolve_details(self, name: str) -> CatalogMatch:
         if not self.available:
-            return None
+            return CatalogMatch(None)
         key = drug_key(name)
         with closing(self.connect()) as db:
             brands = db.execute("""
-                SELECT bn.brand_id, i.name_display
+                SELECT b.*, i.name_display
                 FROM brand_names bn
+                JOIN brands b ON b.id = bn.brand_id
                 JOIN brand_ingredients bi ON bi.brand_id = bn.brand_id
                 JOIN ingredients i ON i.id = bi.ingredient_id
                 WHERE bn.name_normalized = ? ORDER BY bn.brand_id, bi.rowid
             """, (key,)).fetchall()
             if brands:
+                warnings = tuple(dict.fromkeys(row["suspect_strength"] for row in brands
+                                               if "suspect_strength" in row.keys() and row["suspect_strength"]))
+                incomplete = any(incomplete_row(row) for row in brands)
                 by_product = {}
                 for row in brands:
-                    by_product.setdefault(row["brand_id"], []).append(row["name_display"])
+                    by_product.setdefault(row["id"], []).append(row["name_display"])
                 formulas = {frozenset(map(drug_key, values)) for values in by_product.values()}
-                return tuple(next(iter(by_product.values()))) if len(formulas) == 1 else ()
+                ingredients = ()
+                if len(formulas) == 1 or incomplete:
+                    # If flagged records disagree, only ingredients common to every formula are known.
+                    shared = frozenset.intersection(*formulas)
+                    ingredients = tuple(item for item in next(iter(by_product.values())) if drug_key(item) in shared)
+                return CatalogMatch(ingredients, incomplete=incomplete, suspect_strengths=warnings,
+                                    az_source=any(row["source"] == AZ_SOURCE for row in brands))
 
-            return self._ingredient_match(db, key)
+            return CatalogMatch(self._ingredient_match(db, key))
 
     @staticmethod
     def _ingredient_match(db: sqlite3.Connection, key: str) -> tuple[str, ...] | None:
@@ -152,9 +183,18 @@ class DrugCatalog:
                 SELECT i.name_display FROM brand_ingredients bi JOIN ingredients i ON i.id = bi.ingredient_id
                 WHERE bi.brand_id = ? ORDER BY bi.rowid
             """, (row_id,)).fetchall()
-            return {"name": row["brand_name"], "type": kind, "ingredients": [item[0] for item in ingredients],
-                    "strength": row["strength_text"], "form": row["form"], "source": row["source"],
-                    "confidence": row["confidence"]}
+            result: SearchResult = {
+                "name": row["brand_name"], "type": kind, "ingredients": [item[0] for item in ingredients],
+                "strength": row["strength_text"], "form": row["form"], "source": row["source"],
+                "confidence": row["confidence"],
+            }
+            if incomplete_row(row):
+                result["ingredientListIncomplete"] = True
+            elif row["source"] == AZ_SOURCE:
+                result["sourceNote"] = AZ_SOURCE_NOTE
+            if "suspect_strength" in row.keys() and row["suspect_strength"]:
+                result["suspectStrength"] = row["suspect_strength"]
+            return result
         row = db.execute("""
             SELECT * FROM ingredients i JOIN ingredient_details d ON d.ingredient_id = i.id WHERE i.id = ?
         """, (row_id,)).fetchone()

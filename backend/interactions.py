@@ -13,7 +13,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
 
-from .drug_catalog import DrugCatalog, SearchResult, brand_formula_key, drug_key
+from .drug_catalog import AZ_SOURCE_NOTE, DrugCatalog, SearchResult, brand_formula_key, drug_key
 from .excerpts import (
     EXCERPTS_PER_DIRECTION,
     MatchedExcerpt,
@@ -31,6 +31,7 @@ NO_MENTION = (
     "No interaction found in the FDA label text we checked. "
     "This does not rule out an interaction. Ask your pharmacist or doctor."
 )
+MISSING_INGREDIENT = "Missing ingredient in the source list. Check the pack."
 VERDICT_TEXT = {
     "do_not_combine": "Do not combine. Ask your doctor or pharmacist.",
     "ask_doctor": "Ask your doctor or pharmacist before using together.",
@@ -64,7 +65,12 @@ FDA_INGREDIENT_ALIASES = {
     "adrenaline": "Epinephrine",
     "tenofovir disproxil fumarate": "Tenofovir disoproxil fumarate",
     "glucose": "Dextrose",
+    "paracetamol": "Acetaminophen",
+    "paracetamol/acetaminophen": "Acetaminophen",
+    "sulphamethoxazole": "Sulfamethoxazole",
 }
+# NLEM 2022 lists this named combination in sections 6.2.2.6 and 6.9.3.2.
+NLEM_COMBINATION_ALIASES = {"co trimoxazole": ("Sulphamethoxazole", "Trimethoprim")}
 
 # The bundled catalog is read once when this serverless instance starts.
 drug_catalog = DrugCatalog()
@@ -387,7 +393,7 @@ def has_contraindication(text: str) -> bool:
     )
 
 
-def select_excerpts(*directions: list[MatchedExcerpt]) -> tuple[list[MatchedExcerpt], int]:
+def select_excerpts(*directions: list[MatchedExcerpt]) -> tuple[list[tuple[MatchedExcerpt, dict]], int]:
     selected = []
     unique = set()
     displayed = set()
@@ -396,18 +402,23 @@ def select_excerpts(*directions: list[MatchedExcerpt]) -> tuple[list[MatchedExce
         # Keep verdict-driving evidence visible when it would otherwise be capped.
         for excerpt in sorted(direction, key=lambda candidate: not has_contraindication(candidate.text)):
             signature = excerpt_signature(excerpt.text)
+            formatted = format_excerpt(excerpt, displayed)
+            if formatted is None:
+                continue
             unique.add(signature)
             if shown < EXCERPTS_PER_DIRECTION and signature not in displayed:
-                selected.append(excerpt)
-                displayed.add(signature)
+                result, signatures = formatted
+                selected.append((excerpt, result))
+                displayed.update(signatures)
                 shown += 1
     return selected, len(unique - displayed)
 
 
-def lookup_plan(name: str) -> tuple[str, ...] | None:
-    match = drug_catalog.resolve(name)
+def lookup_plan(name: str, match: tuple[str, ...] | None) -> tuple[str, ...] | None:
     if match is not None:
         return match
+    if components := NLEM_COMBINATION_ALIASES.get(drug_key(name)):
+        return components
     parts = unicodedata.normalize("NFKC", name).split("+")
     if len(parts) == 1:
         return None
@@ -433,7 +444,8 @@ async def check_labels(
     if len(names) < 2:
         raise HTTPException(422, "Add at least two different medication names.")
 
-    plans = {name: lookup_plan(name) for name in names.values()}
+    catalog_matches = {name: drug_catalog.resolve_details(name) for name in names.values()}
+    plans = {name: lookup_plan(name, match.ingredients) for name, match in catalog_matches.items()}
     lookup_names = {}
     for name, ingredients in plans.items():
         for ingredient in (name,) if ingredients is None else ingredients:
@@ -451,7 +463,7 @@ async def check_labels(
     fetch_times = []
     prepared = {}
     for name, ingredients in plans.items():
-        if ingredients == ():
+        if ingredients == () and not catalog_matches[name].incomplete:
             missing.add(name)
             unknown.setdefault(drug_key(name), {"status": "drug_not_found", "name": name})
         for ingredient in (name,) if ingredients is None else ingredients:
@@ -480,7 +492,9 @@ async def check_labels(
         label_drugs = []
         more_excerpts = 0
         flagged = False
-        if name_a in unavailable or name_b in unavailable:
+        matching_products = (catalog_matches[name_a], catalog_matches[name_b])
+        incomplete = any(match.incomplete for match in matching_products)
+        if not incomplete and (name_a in unavailable or name_b in unavailable):
             status, verdict = "data_source_failed", "cannot_check"
         else:
             from_a = []
@@ -502,11 +516,12 @@ async def check_labels(
                 verdict = "do_not_combine" if flagged else "ask_doctor"
                 label_drugs = list(dict.fromkeys(match.label_drug for match in matches))
                 selected, more_excerpts = select_excerpts(from_a, from_b)
-                for match in selected:
-                    excerpt = format_excerpt(match)
+                for match, excerpt in selected:
                     if full_label_id == excerpt["labelTextId"]:
                         return {"text": match.section}
                     excerpts.append(excerpt)
+            elif incomplete:
+                status, verdict = "ingredient_list_incomplete", "cannot_check"
             elif name_a in missing or name_b in missing:
                 status, verdict = "drug_not_found", "cannot_check"
             elif not compared:
@@ -524,7 +539,7 @@ async def check_labels(
             "keyPhrases": key_phrases(excerpts),
             "flagged_contraindicated": flagged,
             "verdict": verdict,
-            "verdictText": VERDICT_TEXT[verdict],
+            "verdictText": "Couldn't fully check" if status == "ingredient_list_incomplete" else VERDICT_TEXT[verdict],
         }
         if plans[name_a]:
             pair["ingredientsA"] = list(plans[name_a])
@@ -532,6 +547,17 @@ async def check_labels(
             pair["ingredientsB"] = list(plans[name_b])
         if status == "not_found_in_labels":
             pair["message"] = NO_MENTION
+        if incomplete:
+            pair["missingIngredient"] = True
+            pair["message"] = MISSING_INGREDIENT
+        elif any(match.az_source for match in matching_products):
+            pair["sourceNote"] = AZ_SOURCE_NOTE
+        strength_warnings = [
+            f"{name}: the source lists {strength}. Verify the strength against the product label."
+            for name in (name_a, name_b) for strength in catalog_matches[name].suspect_strengths
+        ]
+        if strength_warnings:
+            pair["strengthWarnings"] = strength_warnings
         pairs.append(pair)
     if full_label_id:
         if unavailable:

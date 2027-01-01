@@ -12,7 +12,6 @@ KEY_PHRASES = (
     "not recommended",
     "monitor",
     "dose adjustment",
-    "serious",
     "fatal",
     "life-threatening",
 )
@@ -21,6 +20,7 @@ DASH_TRANSLATION = str.maketrans({dash: " " for dash in DASHES})
 SENTENCE_BREAK = re.compile(r"(?<!\b[a-zA-Z]\.[a-zA-Z]\.)(?<=[.!?])\s+|\r?\n[ \t]*\r?\n")
 TABLE_CELLS = re.compile(r"[,;|\t\n]| {3,}")
 TABLE_HEADING = re.compile(r"\bTable\s+\d+\b|<(?:table|tr|td)\b", re.IGNORECASE)
+SENTENCE_END = re.compile(r"""[.!?]["'’”)\]]*$""")
 SIGNATURE_TOKENS = re.compile(r"\d+(?:[.,]\d+)*|[^\W\d_]+|[<>+=%−]")
 
 
@@ -83,26 +83,40 @@ def looks_like_table(text: str, match_start: int) -> bool:
     return short_cells >= 6 or (len(text) > EXCERPT_LIMIT and bool(TABLE_HEADING.search(text)))
 
 
-def format_excerpt(excerpt: MatchedExcerpt) -> dict:
+def display_sentence(text: str, match_start: int = 0) -> bool:
+    return (len(text) <= EXCERPT_LIMIT and bool(SENTENCE_END.search(text))
+            and not looks_like_table(text, match_start))
+
+
+def format_excerpt(excerpt: MatchedExcerpt, displayed: set[tuple[str, ...]]) -> tuple[dict, set[tuple[str, ...]]] | None:
     local_start, local_end = original_match_span(excerpt.text, excerpt.match_start, excerpt.match_end)
-    match_start = excerpt.sentence_start + local_start
-    match_end = excerpt.sentence_start + local_end
-    from_table = looks_like_table(excerpt.text, local_start)
-    start, end = excerpt.context_start, excerpt.context_end
-    if from_table:
-        start, end = excerpt.sentence_start, excerpt.sentence_start + len(excerpt.text)
-    window_start, window_end = start, end
-    if end - start > EXCERPT_LIMIT:
-        room = max(0, EXCERPT_LIMIT - (match_end - match_start))
-        window_start = max(start, min(match_start - room // 2, end - EXCERPT_LIMIT))
-        window_end = window_start + EXCERPT_LIMIT
+    if not display_sentence(excerpt.text, local_start):
+        return None
+    start = excerpt.sentence_start
+    end = start + len(excerpt.text)
+    signatures = {excerpt_signature(excerpt.text)}
+    before = excerpt.section[excerpt.context_start:start].lstrip()
+    after = excerpt.section[end:excerpt.context_end].rstrip()
+    candidate_start = start - len(before)
+    candidate_end = end + len(after)
+    before, after = before.rstrip(), after.lstrip()
+    if before and display_sentence(before):
+        signature = excerpt_signature(before)
+        if signature not in displayed | signatures and end - candidate_start <= EXCERPT_LIMIT:
+            start = candidate_start
+            signatures.add(signature)
+    if after and display_sentence(after):
+        signature = excerpt_signature(after)
+        if signature not in displayed | signatures and candidate_end - start <= EXCERPT_LIMIT:
+            end = candidate_end
+            signatures.add(signature)
     result = {
-        "text": excerpt.section[window_start:window_end],
-        "matchStart": match_start - window_start,
-        "matchEnd": min(match_end, window_end) - window_start,
-        "clippedStart": window_start > start,
-        "clippedEnd": window_end < end,
-        "fromTable": from_table,
+        "text": excerpt.section[start:end],
+        "matchStart": excerpt.sentence_start + local_start - start,
+        "matchEnd": excerpt.sentence_start + local_end - start,
+        "clippedStart": False,
+        "clippedEnd": False,
+        "fromTable": False,
         "labelDrug": excerpt.label_drug,
         "labelSetId": excerpt.label_set_id,
         "labelTextId": hashlib.sha256(excerpt.section.encode()).hexdigest(),
@@ -110,7 +124,7 @@ def format_excerpt(excerpt: MatchedExcerpt) -> dict:
     }
     if excerpt.matched_class:
         result["matchedClass"] = excerpt.matched_class
-    return result
+    return result, signatures
 
 
 def excerpt_signature(text: str) -> tuple[str, ...]:

@@ -202,7 +202,7 @@ class LabelCheckTests(unittest.TestCase):
         self.assertEqual(pair["verdict"], "ask_doctor")
         self.assertFalse(pair["flagged_contraindicated"])
         self.assertEqual(len(pair["excerpts"]), 2)
-        self.assertEqual(pair["moreExcerptsAvailable"], 1)
+        self.assertEqual(pair["moreExcerptsAvailable"], 0)
 
     def test_negation_does_not_hide_a_second_occurrence_in_the_excerpt(self):
         self.labels = {
@@ -228,7 +228,7 @@ class LabelCheckTests(unittest.TestCase):
         self.assertFalse(excerpt["fromTable"])
         self.assertEqual(pair["keyPhrases"], ["avoid", "not recommended", "monitor", "life-threatening"])
 
-    def test_table_window_is_bounded_and_full_section_is_available_on_demand(self):
+    def test_table_match_is_detected_but_the_drug_list_is_omitted(self):
         items = [f"FixtureDrug{index}" for index in range(70)]
         items.insert(35, "TestBeta")
         table = ", ".join(items) + "."
@@ -238,22 +238,25 @@ class LabelCheckTests(unittest.TestCase):
             "testbeta": [label("TestBeta")],
         }
         pair = self.check("TestAlpha", "TestBeta")["pairs"][0]
-        excerpt, = pair["excerpts"]
-        self.assertTrue(excerpt["fromTable"])
-        self.assertTrue(excerpt["clippedStart"])
-        self.assertTrue(excerpt["clippedEnd"])
-        self.assertLessEqual(len(excerpt["text"]), 400)
-        self.assertIn(excerpt["text"], table)
-        self.assertEqual(excerpt["text"][excerpt["matchStart"]:excerpt["matchEnd"]], "TestBeta")
-        self.assertNotIn("fullText", excerpt)
+        self.assertEqual(pair["status"], "label_mention")
+        self.assertEqual(pair["verdict"], "ask_doctor")
+        self.assertEqual(pair["excerpts"], [])
+        self.assertEqual(pair["moreExcerptsAvailable"], 0)
 
-        response = self.client.post(
-            "/interactions/check", params={"fullLabelId": excerpt["labelTextId"]},
-            json={"drugs": ["TestAlpha", "TestBeta"]},
-        )
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"text": section})
-        self.assertCountEqual(self.lookups, ["testalpha", "testbeta"])
+    def test_prose_excerpt_leaves_out_long_or_list_like_neighboring_sentences(self):
+        table = ", ".join(f"FixtureDrug{index}" for index in range(12)) + "."
+        match = "Monitor TestBeta for possible effects."
+        long_sentence = f"Review {'fixture ' * 80} information."
+        self.labels = {
+            "testalpha": [label("TestAlpha", text=f"{table} {match} {long_sentence}")],
+            "testbeta": [label("TestBeta")],
+        }
+        pair = self.check("TestAlpha", "TestBeta")["pairs"][0]
+        excerpt, = pair["excerpts"]
+        self.assertEqual(excerpt["text"], match)
+        self.assertEqual(excerpt["text"][excerpt["matchStart"]:excerpt["matchEnd"]], "TestBeta")
+        self.assertFalse(excerpt["clippedStart"])
+        self.assertFalse(excerpt["clippedEnd"])
 
     def test_duplicate_excerpts_across_labels_do_not_consume_the_direction_limits(self):
         repeat = "TestBeta may affect fixture metabolism."
@@ -274,15 +277,15 @@ class LabelCheckTests(unittest.TestCase):
         self.assertEqual([excerpt["labelDrug"] for excerpt in pair["excerpts"]], [
             "First Alpha", "Fourth Alpha", "TestBeta", "TestBeta",
         ])
-        self.assertEqual(pair["moreExcerptsAvailable"], 2)
+        quotes = " ".join(excerpt["text"] for excerpt in pair["excerpts"])
+        self.assertEqual(quotes.count("TestAlpha appears in another result."), 1)
+        self.assertEqual(pair["moreExcerptsAvailable"], 1)
 
-    def test_clipping_preserves_the_verdict_from_the_full_matching_sentence(self):
+    def test_omitting_an_oversized_sentence_preserves_its_verdict(self):
         section = f"TestBeta {'fixture ' * 80}is contraindicated in this fixture."
         self.labels = {"testalpha": [label("TestAlpha", text=section)], "testbeta": [label("TestBeta")]}
         pair = self.check("TestAlpha", "TestBeta")["pairs"][0]
-        excerpt, = pair["excerpts"]
-        self.assertLessEqual(len(excerpt["text"]), 400)
-        self.assertNotIn("contraindicated", excerpt["text"])
+        self.assertEqual(pair["excerpts"], [])
         self.assertTrue(pair["flagged_contraindicated"])
         self.assertEqual(pair["verdict"], "do_not_combine")
 

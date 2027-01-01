@@ -26,13 +26,14 @@ MAPPING_PATH = DATA_PATH.with_name("mapping.yaml")
 SCHEMA = Path(__file__).with_name("catalog_schema.sql")
 REJECT_COLUMNS = ("source", "file", "row", "brand", "composition", "reason")
 AMOUNT = r"\d+(?:[.,]\d+)?"
-UNIT = r"(?:kg|mg|mcg|μg|ug|ng|g|mL|L|IU|units?|mmol|mEq|%(?:\s*[wv]\s*/\s*[wv])?)"
+UNIT = r"(?:kg|mg|mcg|μg|ug|ng|g(?:ms?)?|mL|L|IU|units?|mmol|mEq|%(?:\s*[wv]\s*/\s*[wv])?)"
 DOSE = re.compile(rf"\s*(?<![\d.,])({AMOUNT})\s*({UNIT})(?:\s*/\s*({AMOUNT})?\s*({UNIT}))?$", re.I)
 NAME = re.compile(r"[\w\s.'’()\-‐‑–—]+")
 AMBIGUOUS = re.compile(r"\band\b|\s\d+(?:[.,]\d+)?(?:\s|$)", re.I)
 MISSING = {"na", "n/a", "none", "unknown", "not available", "not specified"}
 NLEM_COMPONENT_MARKER = re.compile(r"\s*\([a-z]\)$", re.I)
-LOOKUP_COLUMNS = {"brand", "composition", "aliases", "source_file", "verified_by", "verified_on"}
+LOOKUP_COLUMNS = {"brand", "composition", "aliases", "source_file", "source_row", "verified_by", "verified_on"}
+GRAM_UNITS = {"gm": "g", "gms": "g"}
 
 
 @dataclass(frozen=True)
@@ -45,7 +46,9 @@ class Component:
 
 def strength(match: re.Match) -> tuple[float, str, str]:
     quantity, unit, denominator, denominator_unit = match.groups()
+    unit = GRAM_UNITS.get(unit.casefold(), unit)
     if denominator_unit:
+        denominator_unit = GRAM_UNITS.get(denominator_unit.casefold(), denominator_unit)
         unit += f"/{denominator + ' ' if denominator else ''}{denominator_unit}"
     if "," in quantity and len(quantity.split(",")[-1]) == 3:
         raise ValueError("Ambiguous numeric strength")
@@ -61,9 +64,14 @@ def text(value: object) -> str:
 
 
 def composition_parts(composition: str, separator: str, component_markers: bool = False,
-                      names_only: bool = False) -> list[Component]:
+                      names_only: bool = False, extra_separators: tuple[str, ...] = ()) -> list[Component]:
     ingredients = {}
-    for part in composition.split(separator):
+    if extra_separators:
+        separators = "|".join(map(re.escape, (separator, *extra_separators)))
+        parts = re.split(separators, composition)
+    else:
+        parts = composition.split(separator)
+    for part in parts:
         part = part.strip()
         if component_markers:
             part = NLEM_COMPONENT_MARKER.sub("", part.rstrip("*† "))
@@ -131,8 +139,11 @@ def mapped_rows(path: Path, spec: dict):
 
 def import_row(values: dict[str, str], spec: dict) -> tuple[list[Component], list[str]]:
     brand = values.get("brand", "")
+    row_separators = spec.get("row_separators", {}).get(values.get("source_row"), ())
+    extra_separators = (*spec.get("extra_separators", ()), *row_separators)
     components = composition_parts(values.get("composition", ""), spec.get("separator", "+"),
-                                   spec.get("component_markers", False), names_only=spec.get("names_only", False))
+                                   spec.get("component_markers", False), names_only=spec.get("names_only", False),
+                                   extra_separators=extra_separators)
     if brand and (not 2 <= len(brand) <= 60 or not any(char.isalpha() for char in brand) or drug_key(brand) in MISSING):
         raise ValueError("Unparseable brand name")
     aliases = list(dict.fromkeys(text(alias) for alias in values.get("aliases", "").split("|") if text(alias)))

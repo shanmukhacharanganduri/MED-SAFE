@@ -111,6 +111,51 @@ class ImportTests(unittest.TestCase):
                 JOIN brands b ON b.id = bi.brand_id WHERE b.brand_name = 'Fixture Solo'""").fetchone()
         self.assertEqual(tuple(strength), (2, "% w/w"))
 
+    def test_gram_spellings_are_parsed_as_grams(self):
+        raw = self.raw / FIXTURE.name
+        raw.write_text(raw.read_text(encoding="utf-8").replace("Fixture Alpha (10mg) + Fixture Beta 20mg",
+                       "Fixture Alpha (4gm) + Fixture Beta 0.5gms"), encoding="utf-8")
+        catalog, _ = self.build()
+        self.assertEqual(catalog.resolve("Fixture Duo"), ("Fixture Alpha", "Fixture Beta"))
+        with closing(catalog.connect()) as db:
+            strengths = db.execute("""
+                SELECT bi.strength_value, bi.strength_unit FROM brand_ingredients bi
+                JOIN brands b ON b.id = bi.brand_id WHERE b.brand_name = 'Fixture Duo' ORDER BY bi.rowid
+            """).fetchall()
+        self.assertEqual([tuple(row) for row in strengths], [(4, "g"), (0.5, "g")])
+
+    def test_copack_separator_only_applies_to_the_reviewed_source_row(self):
+        (self.raw / FIXTURE.name).unlink()
+        (self.raw / "synthetic-copack.csv").write_text(
+            'Section,Ingredient\n6.10.1.3,Fixture Alpha (A) + Fixture Beta - Fixture Gamma (B)\n'
+            '6.10.1.4,Fixture Delta - Fixture Epsilon\n', encoding="utf-8")
+        self.mapping.write_text('''sources:
+  Synthetic copack:
+    files: ["synthetic-copack.csv"]
+    confidence: official
+    component_markers: true
+    row_separators:
+      "6.10.1.3": [" - "]
+    columns:
+      composition: Ingredient
+      source_row: Section
+''', encoding="utf-8")
+        build_catalog(self.raw, self.mapping, self.output, self.rejects)
+        with closing(DrugCatalog(self.output).connect()) as db:
+            ingredients = {row[0] for row in db.execute("SELECT name_display FROM ingredients")}
+        self.assertEqual(ingredients, {"Fixture Alpha", "Fixture Beta", "Fixture Gamma", "Fixture Delta - Fixture Epsilon"})
+
+    def test_ampersand_is_only_enabled_for_the_mapped_source(self):
+        raw = self.raw / FIXTURE.name
+        raw.write_text(raw.read_text(encoding="utf-8").replace("Fixture Alpha (10mg) + Fixture Beta 20mg",
+                       "Fixture Alpha & Fixture Beta"), encoding="utf-8")
+        catalog, _ = self.build()
+        self.assertIsNone(catalog.resolve("Fixture Duo"))
+        mapping = MAPPING.format(confidence="official").replace("    columns:", "    extra_separators: ['&']\n    columns:")
+        self.mapping.write_text(mapping, encoding="utf-8")
+        build_catalog(self.raw, self.mapping, self.output, self.rejects)
+        self.assertEqual(DrugCatalog(self.output).resolve("Fixture Duo"), ("Fixture Alpha", "Fixture Beta"))
+
     def test_names_only_source_keeps_combinations_and_omits_product_details(self):
         mapping = MAPPING.format(confidence="official").replace("    columns:", "    names_only: true\n    columns:")
         self.mapping.write_text(mapping, encoding="utf-8")
@@ -221,6 +266,61 @@ class IndiaApiTests(unittest.TestCase):
         self.assertEqual(result["excerpts"][0]["labelDrug"], "Fixture Gamma")
         label_text = self.check("Fixture Duoo", "Fixture Solo", fullLabelId=result["excerpts"][0]["labelTextId"])
         self.assertEqual(label_text["text"], "Monitor Fixture Beta in this synthetic fixture.")
+
+    def test_explicit_generic_combination_queries_its_individual_ingredients(self):
+        self.label("Fixture Alpha")
+        self.label("Fixture Beta")
+        self.label("Fixture Gamma", "Monitor Fixture Beta in this synthetic fixture.")
+        result = self.check("Fixture Alffa + Fixture Beta", "Fixture Solo")["pairs"][0]
+        self.assertCountEqual(self.calls, ["Fixture Alpha", "Fixture Beta", "Fixture Gamma"])
+        self.assertEqual(result["ingredientsA"], ["Fixture Alpha", "Fixture Beta"])
+        self.assertEqual(result["verdict"], "ask_doctor")
+
+    def test_generic_combination_with_missing_ingredient_returns_grey(self):
+        self.label("Fixture Alpha")
+        self.label("Fixture Gamma")
+        result = self.check("Fixture Alpha + Fixture Missing", "Fixture Solo")
+        self.assertCountEqual(self.calls, ["Fixture Alpha", "Fixture Missing", "Fixture Gamma"])
+        self.assertEqual(result["pairs"][0]["verdict"], "cannot_check")
+        self.assertEqual(result["unknownDrugs"], [{"status": "drug_not_found", "name": "Fixture Missing"}])
+
+    def test_generic_combination_does_not_guess_an_ambiguous_alias(self):
+        with closing(sqlite3.connect(self.catalog.path)) as db, db:
+            beta_id = db.execute("SELECT id FROM ingredients WHERE name_display = 'Fixture Beta'").fetchone()[0]
+            db.execute("INSERT INTO ingredient_names VALUES (?, ?)", ("fixture alffa", beta_id))
+        self.label("Fixture Alpha")
+        self.label("Fixture Beta")
+        self.label("Fixture Gamma")
+        result = self.check("Fixture Alffa + Fixture Beta", "Fixture Solo")["pairs"][0]
+        self.assertEqual(self.calls, ["Fixture Gamma"])
+        self.assertEqual((result["status"], result["verdict"]), ("drug_not_found", "cannot_check"))
+
+    def test_duplicate_brand_formulas_leave_room_for_distinct_results(self):
+        with closing(sqlite3.connect(self.catalog.path)) as db, db:
+            duo_id = db.execute("SELECT id FROM brands WHERE brand_name = 'Fixture Duo'").fetchone()[0]
+            gamma_id = db.execute("SELECT id FROM ingredients WHERE name_display = 'Fixture Gamma'").fetchone()[0]
+            for index in range(12):
+                duplicate_id = db.execute("""
+                    INSERT INTO brands SELECT NULL, brand_name, brand_normalized, manufacturer, form,
+                    strength_text, pack, source, source_file, imported_on, verified_by, verified_on, confidence
+                    FROM brands WHERE id = ?
+                """, (duo_id,)).lastrowid
+                db.execute("INSERT INTO brand_names VALUES (?, ?)", ("fixture duo", duplicate_id))
+                if index == 11:
+                    db.execute("INSERT INTO brand_ingredients VALUES (?, ?, NULL, NULL)", (duplicate_id, gamma_id))
+                else:
+                    # The same formula in another source can list the ingredients in reverse order.
+                    db.execute("""
+                        INSERT INTO brand_ingredients
+                        SELECT ?, ingredient_id, strength_value, strength_unit
+                        FROM brand_ingredients WHERE brand_id = ? ORDER BY rowid DESC
+                    """, (duplicate_id, duo_id))
+            count = db.execute("SELECT count(*) FROM brands WHERE brand_normalized = 'fixture duo'").fetchone()[0]
+        self.assertEqual(count, 13)
+        response = self.client.get("/api/drugs/search", params={"q": "fixture duo"})
+        self.assertEqual(response.status_code, 200)
+        formulas = [frozenset(row["ingredients"]) for row in response.json()["results"] if row["name"] == "Fixture Duo"]
+        self.assertCountEqual(formulas, [frozenset({"Fixture Alpha", "Fixture Beta"}), frozenset({"Fixture Gamma"})])
 
     def test_partial_combo_or_unresolved_name_cannot_return_green(self):
         self.label("Fixture Alpha")

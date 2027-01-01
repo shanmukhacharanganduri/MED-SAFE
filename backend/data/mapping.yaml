@@ -16,6 +16,7 @@ sources:
     files: ["nppa-reviewed-layout.csv"]
     confidence: official
     names_only: true
+    extra_separators: ["&"]
     columns:
       brand: Brand
       composition: Composition
@@ -25,9 +26,13 @@ sources:
     confidence: official
     component_markers: true
     names_only: true
+    # This gazette row labels a co-pack whose second component contains two ingredients.
+    row_separators:
+      "6.10.1.3": [" - "]
     columns:
       composition: Ingredient
       source_file: Source file
+      source_row: Section
   Jan Aushadhi:
     files: ["janaushadhi*.csv", "janaushadhi*.xlsx"]
     confidence: unverified

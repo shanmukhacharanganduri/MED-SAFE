@@ -19,6 +19,8 @@ Set `files` and `columns` in `backend/data/mapping.yaml` to match each source. O
 
 Check `rejects.csv` before relying on a build. The coverage percentage uses distinct imported brand names. Brands with multiple conflicting compositions count as unresolved. The unresolved list also includes rejected brand names without a usable match. Optionally pass `--names` with a text file or a CSV containing `name` to add a separate local query sample.
 
+The supplied NPPA notice uses `&` as an additional ingredient separator. NLEM section 6.10.1.3 has a reviewed row-specific separator for its co-pack. The importer preserves hyphens in other names. In the checker, enter explicitly named generic ingredients with `+` to check them as one product. Each ingredient needs a matching FDA label.
+
 To assess the unverified A-Z CSV locally, build a separate ignored preview:
 
 ```sh

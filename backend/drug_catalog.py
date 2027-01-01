@@ -24,6 +24,10 @@ def drug_key(value: str) -> str:
     return normalized(unicodedata.normalize("NFKC", value))
 
 
+def brand_formula_key(name: str, ingredients: list[str]) -> tuple[str, frozenset[str]]:
+    return drug_key(name), frozenset(map(drug_key, ingredients))
+
+
 def typo_candidates(query: str, alphabet: str) -> list[str]:
     if len(query) < 4:
         return []
@@ -71,55 +75,74 @@ class DrugCatalog:
                 formulas = {frozenset(map(drug_key, values)) for values in by_product.values()}
                 return tuple(next(iter(by_product.values()))) if len(formulas) == 1 else ()
 
-            ingredients = db.execute("""
-                SELECT i.name_display FROM ingredient_names n JOIN ingredients i ON i.id = n.ingredient_id
-                WHERE n.name_normalized = ? ORDER BY i.id
-            """, (key,)).fetchall()
-            if len(ingredients) == 1:
-                return (ingredients[0]["name_display"],)
-            return () if ingredients else None
+            return self._ingredient_match(db, key)
+
+    @staticmethod
+    def _ingredient_match(db: sqlite3.Connection, key: str) -> tuple[str, ...] | None:
+        ingredients = db.execute("""
+            SELECT i.name_display FROM ingredient_names n JOIN ingredients i ON i.id = n.ingredient_id
+            WHERE n.name_normalized = ? ORDER BY i.id
+        """, (key,)).fetchall()
+        if len(ingredients) == 1:
+            return (ingredients[0]["name_display"],)
+        return () if ingredients else None
+
+    def generic_components(self, names: list[str]) -> tuple[str, ...]:
+        """Resolve exact ingredient aliases. Unlisted names still need FDA verification."""
+        if not self.available:
+            return tuple(names)
+        components = []
+        with closing(self.connect()) as db:
+            for name in names:
+                match = self._ingredient_match(db, drug_key(name))
+                if match == ():
+                    return ()
+                components.extend(match or (name,))
+        return tuple(dict.fromkeys(components))
 
     def search(self, name: str, limit: int) -> list[SearchResult]:
         if not self.available:
             return []
         key = drug_key(name)
-        if not key:
+        if not key or limit <= 0:
             return []
         results = []
         with closing(self.connect()) as db:
             alphabet = db.execute("SELECT value FROM catalog_metadata WHERE key = 'alphabet'").fetchone()[0]
-            fuzzy = None
             for kind in ("brand", "ingredient"):
-                table = {"brand": "brand_names", "ingredient": "ingredient_names"}[kind]
-                column = {"brand": "brand_id", "ingredient": "ingredient_id"}[kind]
-                # Identifiers are chosen from the two internal tables above. User strings are parameters.
-                limit_left = limit - len(results)
-                prefix = db.execute(f"""
-                    SELECT {column} FROM {table} WHERE name_normalized >= ? AND name_normalized < ?
-                    GROUP BY {column} ORDER BY MIN(name_normalized), {column} LIMIT ?
-                """, (key, key + "\U0010ffff", limit_left)).fetchall()
-                used = set()
-                for row in prefix:
-                    used.add(row[0])
-                    results.append(self.result(db, kind, row[0]))
-                if len(results) == limit:
-                    break
-                if fuzzy is None:
-                    fuzzy = typo_candidates(key, alphabet)
-                for start in range(0, len(fuzzy), 400):
-                    batch = fuzzy[start:start + 400]
-                    placeholders = ",".join("?" for _ in batch)
-                    matches = db.execute(f"""
-                        SELECT {column} FROM {table} WHERE name_normalized IN ({placeholders})
-                        GROUP BY {column} ORDER BY MIN(name_normalized), {column} LIMIT ?
-                    """, (*batch, limit + len(used))).fetchall()
-                    for row in matches:
-                        if row[0] not in used:
-                            used.add(row[0])
-                            results.append(self.result(db, kind, row[0]))
-                        if len(results) == limit:
-                            return results
+                used_ids = set()
+                used_formulas = set()
+                for row in self._matching_ids(db, kind, key, alphabet):
+                    if row[0] in used_ids:
+                        continue
+                    used_ids.add(row[0])
+                    result = self.result(db, kind, row[0])
+                    if kind == "brand":
+                        formula = brand_formula_key(result["name"], result["ingredients"])
+                        if formula in used_formulas:
+                            continue
+                        used_formulas.add(formula)
+                    results.append(result)
+                    if len(results) == limit:
+                        return results
         return results
+
+    @staticmethod
+    def _matching_ids(db: sqlite3.Connection, kind: str, key: str, alphabet: str):
+        table, column = ("brand_names", "brand_id") if kind == "brand" else ("ingredient_names", "ingredient_id")
+        # Limit the final results after collapsing identical formulas, not the source rows.
+        yield from db.execute(f"""
+            SELECT {column} FROM {table} WHERE name_normalized >= ? AND name_normalized < ?
+            GROUP BY {column} ORDER BY MIN(name_normalized), {column}
+        """, (key, key + "\U0010ffff"))
+        fuzzy = typo_candidates(key, alphabet)
+        for start in range(0, len(fuzzy), 400):
+            batch = fuzzy[start:start + 400]
+            placeholders = ",".join("?" for _ in batch)
+            yield from db.execute(f"""
+                SELECT {column} FROM {table} WHERE name_normalized IN ({placeholders})
+                GROUP BY {column} ORDER BY MIN(name_normalized), {column}
+            """, batch)
 
     @staticmethod
     def result(db: sqlite3.Connection, kind: str, row_id: int) -> SearchResult:

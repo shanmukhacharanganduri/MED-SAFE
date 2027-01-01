@@ -117,3 +117,20 @@ class DeploymentTests(unittest.TestCase):
             response = client.get("/drugs/search", params={"q": "fixture"})
         self.assertEqual(response.status_code, 503)
         self.assertEqual(len(calls), 2)
+
+    def test_fallback_search_deduplicates_same_brand_formula_only(self):
+        def respond(_):
+            return httpx.Response(200, json={"results": [
+                {"openfda": {"brand_name": ["Fixture Brand"], "substance_name": names}}
+                for names in (["Fixture Alpha", "Fixture Beta"], ["Fixture Beta", "FIXTURE ALPHA"], ["Fixture Gamma"])
+            ]})
+
+        with (
+            patch.object(interactions, "openfda_client",
+                         lambda: httpx.AsyncClient(transport=httpx.MockTransport(respond))),
+            TestClient(main.app) as client,
+        ):
+            response = client.get("/drugs/search", params={"q": "fixture brand"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([row["ingredients"] for row in response.json()["results"]],
+                         [["Fixture Alpha", "Fixture Beta"], ["Fixture Gamma"]])

@@ -13,7 +13,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
 
-from .drug_catalog import DrugCatalog, SearchResult, drug_key
+from .drug_catalog import DrugCatalog, SearchResult, brand_formula_key, drug_key
 from .excerpts import (
     EXCERPTS_PER_DIRECTION,
     MatchedExcerpt,
@@ -243,22 +243,33 @@ async def search_drugs(request: Request, q: str = Query(min_length=2, max_length
         raise HTTPException(503, "FDA drug labels are temporarily unavailable. Try again later.") from error
 
     prefix = normalized(name)
-    results: dict[str, SearchResult] = {}
+    results: list[SearchResult] = []
+    brand_formulas = set()
+    shown_names = set()
     for field, result_type in fields.items():
         for record in records:
             metadata = record.get("openfda", {})
             for match in strings(metadata.get(field)):
                 key = normalized(match)
-                if key.startswith(prefix):
-                    ingredients = list(strings(metadata.get("substance_name")))
-                    generic_names = strings(metadata.get("generic_name"))
-                    if not ingredients and len(generic_names) == 1 and not COMBINATION.search(normalized(generic_names[0])):
-                        ingredients = list(generic_names)
-                    results.setdefault(key, {
-                        "name": match, "type": result_type, "ingredients": ingredients,
-                        "strength": "", "form": "", "source": SOURCE, "confidence": "official",
-                    })
-    return {"results": list(results.values())[:SEARCH_LIMIT]}
+                if not key.startswith(prefix) or (result_type == "ingredient" and key in shown_names):
+                    continue
+                ingredients = list(strings(metadata.get("substance_name")))
+                generic_names = strings(metadata.get("generic_name"))
+                if not ingredients and len(generic_names) == 1 and not COMBINATION.search(normalized(generic_names[0])):
+                    ingredients = list(generic_names)
+                if result_type == "brand":
+                    formula = brand_formula_key(match, ingredients)
+                    if formula in brand_formulas:
+                        continue
+                    brand_formulas.add(formula)
+                shown_names.add(key)
+                results.append({
+                    "name": match, "type": result_type, "ingredients": ingredients,
+                    "strength": "", "form": "", "source": SOURCE, "confidence": "official",
+                })
+                if len(results) == SEARCH_LIMIT:
+                    return {"results": results}
+    return {"results": results}
 
 
 async def lookup(client: httpx.AsyncClient, name: str) -> Lookup:
@@ -377,6 +388,21 @@ def select_excerpts(*directions: list[MatchedExcerpt]) -> tuple[list[MatchedExce
     return selected, len(unique - displayed)
 
 
+def lookup_plan(name: str) -> tuple[str, ...] | None:
+    match = drug_catalog.resolve(name)
+    if match is not None:
+        return match
+    parts = unicodedata.normalize("NFKC", name).split("+")
+    if len(parts) == 1:
+        return None
+    try:
+        components = [clean_drug_name(part) for part in parts]
+    except ValueError:
+        return ()
+    # Explicit components must each match an ingredient in the FDA response.
+    return drug_catalog.generic_components(components)
+
+
 @router.post("/interactions/check")
 async def check_labels(
     body: CheckRequest,
@@ -391,7 +417,7 @@ async def check_labels(
     if len(names) < 2:
         raise HTTPException(422, "Add at least two different medication names.")
 
-    plans = {name: drug_catalog.resolve(name) for name in names.values()}
+    plans = {name: lookup_plan(name) for name in names.values()}
     lookup_names = {}
     for name, ingredients in plans.items():
         for ingredient in (name,) if ingredients is None else ingredients:
